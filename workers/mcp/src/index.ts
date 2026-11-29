@@ -10,6 +10,7 @@ import { registerCodingSessionTools } from "./coding-tools.js";
 import { registerInstanceTools } from "./instance-tools/index.js";
 import { AUDIT_WINDOW_ARGS, auditWindow } from "./instance-tools/shared.js";
 import { registerStorageTools } from "./storage-tools.js";
+import { withOauthDiscovery } from "./oauth-discovery.js";
 import { loginHandler } from "./oauth-provider.js";
 import { isUnknownOutcome } from "./async-outcome.js";
 import { currentCallCorrelation } from "./call-context.js";
@@ -1066,11 +1067,14 @@ type ProviderEnv = Env & { OAUTH_PROVIDER: OAuthHelpers };
  *   /oauth/callback, /health, and the human-readable root text.
  * - `/token` and `/register` (DCR) plus the `.well-known/*` metadata and the
  *   401 WWW-Authenticate challenge are implemented by the library.
+ *   `withOauthDiscovery` then corrects the two documents a client compares
+ *   with ProAppStore (#1732, #1733): the origin resource is `…/mcp`, and the
+ *   authorization server advertises public clients and RFC 9207 `iss`.
  *
  * Token storage uses the `OAUTH_KV` binding (already configured).
  */
 // Wrapped so every request is a `gateway` latency sample and carries `X-Trace-Id` (#198).
-export default withRequestTiming(new OAuthProvider<ProviderEnv>({
+export default withRequestTiming(withOauthDiscovery(new OAuthProvider<ProviderEnv>({
 	apiRoute: "/mcp",
 	// `/mcp/i/<instanceId>` (#783) and `/mcp/t/<agentSlug>` (#771) reach the same transport, pinned via `ctx.props`.
 	// Every SSE stream it answers is pinged while open, so a long tool call or an idle GET stream is
@@ -1089,4 +1093,4 @@ export default withRequestTiming(new OAuthProvider<ProviderEnv>({
 	allowPlainPKCE: false,
 	// Avoid daily browser re-authentication while retaining an OAuth-bound credential.
 	accessTokenTTL: 30 * 86_400,
-}));
+})));

@@ -7,6 +7,7 @@ import { verifyMcpSession } from "./session.js";
 import { MCP_TOOL_COUNT } from "./tool-count.js";
 import { PLATFORM_GUIDE } from "./platform-guide.js";
 import { SERVER_INSTRUCTIONS } from "./tool-metadata.js";
+import { redirectWithIssuer } from "./oauth-discovery.js";
 import { MCP_SERVER_VERSION } from "./server-version.js";
 
 type AuthProvider = "github" | "google";
@@ -364,7 +365,7 @@ async function validatePagsSession(
 async function oauthCallback(
 	request: Request,
 	env: LoginEnv,
-	_issuer: string,
+	issuer: string,
 ): Promise<Response> {
 	const url = new URL(request.url);
 	const nonce = url.searchParams.get("nonce");
@@ -430,6 +431,6 @@ async function oauthCallback(
 	flowEvent("authorized", await flowRef(nonce), "ok", { scopes: scopes.length, subject: Boolean(subject) });
 	return new Response(null, {
 		status: 302,
-		headers: { Location: redirectTo },
+		headers: { Location: redirectWithIssuer(redirectTo, issuer) },
 	});
 }

@@ -330,9 +330,10 @@ describe("loginHandler /oauth/callback", () => {
 		fetchSpy.mockRestore();
 
 		expect(res.status).toBe(302);
-		expect(res.headers.get("Location")).toBe(
-			"http://127.0.0.1:9876/callback?code=xyz&state=",
-		);
+		const location = new URL(res.headers.get("Location") ?? "");
+		expect(location.origin + location.pathname).toBe("http://127.0.0.1:9876/callback");
+		expect(location.searchParams.get("code")).toBe("xyz");
+		expect(location.searchParams.get("iss")).toBe("https://mcp.proagentstore.online");
 		expect(completeAuthorization).toHaveBeenCalledTimes(1);
 		const opts = completeAuthorization.mock.calls[0][0];
 		// Granted scope + wrapped grant props mirror the legacy token-wrapping shape.
