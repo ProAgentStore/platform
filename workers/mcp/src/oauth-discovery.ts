@@ -11,7 +11,12 @@
  * The same library lists client-secret token methods before `none` and does
  * not advertise RFC 9207 `iss`. MCP clients are public. `/oauth/callback`
  * adds `iss`; this wrapper is what tells the client to expect it.
+ *
+ * It also remembers an allowlisted client-metadata document before the
+ * library looks the client up (#1734). The library's own fetch stays off.
  */
+
+import { rememberClientMetadata } from "./oauth-cimd.js";
 
 type FetchLike<E> = {
 	fetch(request: Request, env: E, ctx: ExecutionContext): Response | Promise<Response>;
@@ -41,6 +46,7 @@ async function rewriteJson(response: Response, mutate: (meta: Record<string, unk
 export function withOauthDiscovery<E>(inner: FetchLike<E>): FetchLike<E> {
 	return {
 		async fetch(request, env, ctx) {
+			await rememberClientMetadata(request, env);
 			const response = await inner.fetch(request, env, ctx);
 			if (request.method !== "GET" || response.status !== 200) return response;
 			const type = response.headers.get("content-type") ?? "";
@@ -51,6 +57,7 @@ export function withOauthDiscovery<E>(inner: FetchLike<E>): FetchLike<E> {
 					...meta,
 					token_endpoint_auth_methods_supported: ["none"],
 					authorization_response_iss_parameter_supported: true,
+					client_id_metadata_document_supported: true,
 				}));
 			}
 			if (path === RESOURCE_METADATA) {

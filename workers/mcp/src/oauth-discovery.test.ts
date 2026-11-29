@@ -86,6 +86,7 @@ describe("OAuth discovery documents a client receives", () => {
 		expect(body.code_challenge_methods_supported).toEqual(["S256"]);
 		expect(body.token_endpoint_auth_methods_supported).toEqual(["none"]);
 		expect(body.authorization_response_iss_parameter_supported).toBe(true);
+		expect(body.client_id_metadata_document_supported).toBe(true);
 	});
 
 	it("does not rewrite a failed or non-discovery response", async () => {
