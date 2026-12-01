@@ -239,6 +239,17 @@ export const PROBE_TASK_PREFIX = "PAGS-AclProbe";
 /** @deprecated Use {@link probeTaskName}: a fixed task name is shared between concurrent runs (#1739). */
 export const PROBE_TASK = PROBE_TASK_PREFIX;
 
+/**
+ * What one run of the access probe came to (#1737). Each kind is a different problem with a different fix — the task never started, it
+ * is still going, it ended with a result, or its result could not be read — so none is folded into a bare "unknown". Only `completed`
+ * with code 0 proves access; everything else fails closed.
+ */
+export type ProbeOutcome =
+	| { kind: "completed"; code: number }
+	| { kind: "timeout"; lastState: string }
+	| { kind: "unreadable"; why: string }
+	| { kind: "launch_failed"; step: "create" | "run"; message: string };
+
 /** Interpret the exit code the probe task reported. */
 export function interpretProbeExit(code: number | null): ProbeResult {
 	if (code === 0) return { ok: true, detail: "The service identity can use the runner root and cannot read the user profile." };
@@ -247,25 +258,68 @@ export function interpretProbeExit(code: number | null): ProbeResult {
 	return { ok: false, detail: `The access probe did not complete (result ${code ?? "unknown"}).` };
 }
 
-/** Pull the task's "Last Result" out of `schtasks /query /v /fo csv`. */
-export function parseLastResult(csv: string): number | null {
-	const lines = csv.split(/\r?\n/).filter(Boolean);
-	if (lines.length < 2) return null;
-	const cells = (l: string) => [...l.matchAll(/"((?:[^"]|"")*)"/g)].map((m) => m[1].replace(/""/g, '"'));
-	const head = cells(lines[0]);
-	const idx = head.findIndex((h) => /^last result$/i.test(h));
-	if (idx < 0) return null;
-	const n = Number.parseInt(cells(lines[1])[idx] ?? "", 10);
-	return Number.isFinite(n) ? n : null;
+/** Interpret what a probe came to. A bare number or `null` (an older caller, a fixture) reads as before. */
+export function interpretProbeOutcome(outcome: ProbeOutcome | number | null): ProbeResult {
+	if (outcome === null || typeof outcome === "number") return interpretProbeExit(outcome);
+	switch (outcome.kind) {
+		case "completed":
+			if (outcome.code === 0 || outcome.code === 2 || outcome.code === 3) return interpretProbeExit(outcome.code);
+			return { ok: false, detail: `The access probe completed with result ${outcome.code} (0x${(outcome.code >>> 0).toString(16)}); access was not proved.` };
+		case "timeout":
+			return { ok: false, detail: `The access probe timed out; task was last seen as: ${outcome.lastState}. Access was not proved.` };
+		case "unreadable":
+			return { ok: false, detail: `The access probe result could not be read: ${outcome.why}.` };
+		case "launch_failed":
+			return { ok: false, detail: `The access probe could not start (step: ${outcome.step}): ${outcome.message}` };
+	}
 }
 
-/** The task's "Status" cell (`Ready`, `Running`, …) from the same CSV, read from the DATA row — the header row also says "Running" (#1737, #1739). */
-export function parseTaskStatus(csv: string): string | null {
+/** `schtasks /Query /V /FO CSV` prints this many columns; Status is the fourth and Last Result the seventh, whatever the display language. */
+const SCHTASKS_V_COLUMNS = 28;
+const STATUS_COLUMN = 3;
+const LAST_RESULT_COLUMN = 6;
+
+const csvCells = (line: string): string[] => [...line.matchAll(/"((?:[^"]|"")*)"/g)].map((m) => m[1].replace(/""/g, '"'));
+
+/**
+ * The Status and Last Result cells of the DATA row. Found by header name first; a localised Windows translates the headers, so then by
+ * their fixed positions — but only when the header and the row agree on 28 cells, so a layout this does not know is refused rather than guessed.
+ */
+function taskCells(csv: string): { ok: true; status: string; last: string } | { ok: false; why: string } {
 	const lines = csv.split(/\r?\n/).filter(Boolean);
-	if (lines.length < 2) return null;
-	const cells = (l: string) => [...l.matchAll(/"((?:[^"]|"")*)"/g)].map((m) => m[1].replace(/""/g, '"'));
-	const idx = cells(lines[0]).findIndex((h) => /^status$/i.test(h));
-	return idx < 0 ? null : (cells(lines[1])[idx] ?? null);
+	if (lines.length < 2) return { ok: false, why: "the query returned no task row" };
+	const head = csvCells(lines[0]);
+	const row = csvCells(lines[1]);
+	let si = head.findIndex((h) => /^status$/i.test(h));
+	let li = head.findIndex((h) => /^last result$/i.test(h));
+	if (si < 0 || li < 0) {
+		if (head.length !== row.length) return { ok: false, why: `column count mismatch (the header has ${head.length} cells, the row has ${row.length})` };
+		if (head.length !== SCHTASKS_V_COLUMNS) return { ok: false, why: `unrecognised column layout (${head.length} columns, expected ${SCHTASKS_V_COLUMNS})` };
+		si = STATUS_COLUMN;
+		li = LAST_RESULT_COLUMN;
+	}
+	if (row.length <= Math.max(si, li)) return { ok: false, why: `the task row has only ${row.length} cells, so its Last Result is missing` };
+	return { ok: true, status: row[si], last: row[li] };
+}
+
+/** The task's Status and Last Result, or why they cannot be read. Reads the DATA row — the header also says "Running" (#1737, #1739). */
+export function parseTaskRow(csv: string): { ok: true; status: string; lastResult: number } | { ok: false; why: string } {
+	const cells = taskCells(csv);
+	if (!cells.ok) return cells;
+	if (!/^-?\d+$/.test(cells.last.trim())) return { ok: false, why: cells.last.trim() === "" ? "the Last Result cell is empty" : `the Last Result cell is "${cells.last}", not a number` };
+	return { ok: true, status: cells.status, lastResult: Number.parseInt(cells.last, 10) };
+}
+
+/** Pull the task's "Last Result" out of `schtasks /query /v /fo csv`. */
+export function parseLastResult(csv: string): number | null {
+	const r = parseTaskRow(csv);
+	return r.ok ? r.lastResult : null;
+}
+
+/** The task's "Status" cell (`Ready`, `Running`, …) from the same CSV, read from the DATA row. */
+export function parseTaskStatus(csv: string): string | null {
+	const c = taskCells(csv);
+	return c.ok ? c.status : null;
 }
 
 /** Task Scheduler's own "Last Result" values for a task that has not produced one: running now, and not yet run (a delayed start). */
@@ -288,10 +342,50 @@ export interface WindowsRootDeps {
 	 * Run the script at `scriptPath` as `identity` and resolve with its exit code. Optional: without it only the static check runs.
 	 * `probeId` is this invocation's identity (#1739): the probe names its task with it, so concurrent probes cannot meet.
 	 */
-	probeAs?: (identity: string, scriptPath: string, probeId?: string) => Promise<number | null>;
+	probeAs?: (identity: string, scriptPath: string, probeId?: string) => Promise<number | null | ProbeOutcome>;
 	sleep?: (ms: number) => Promise<void>;
 	/** Mints a probe id. Injectable for tests; the default is random. */
 	newProbeId?: () => string;
+}
+
+/** How many one-second polls a probe waits for its task before it reports a timeout. */
+export const PROBE_MAX_POLLS = 30;
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Wait for a task that has been started and say what became of it. Never throws: a task that is still running, one that has not started yet
+ * (a delayed start) and one that finished are told apart, and a result that cannot be read is reported as that — never as a result.
+ */
+export async function awaitTaskOutcome(
+	exec: WindowsRootDeps["exec"],
+	sleep: (ms: number) => Promise<void>,
+	task: string,
+	maxPolls: number = PROBE_MAX_POLLS,
+): Promise<ProbeOutcome> {
+	let lastState = "not started";
+	for (let i = 0; i < maxPolls; i++) {
+		await sleep(1000);
+		let stdout: string;
+		try {
+			stdout = (await exec("schtasks", ["/Query", "/TN", task, "/V", "/FO", "CSV"])).stdout;
+		} catch (e) {
+			return { kind: "unreadable", why: `could not query the task: ${errText(e)}` };
+		}
+		const row = parseTaskRow(stdout);
+		if (!row.ok) return { kind: "unreadable", why: row.why };
+		// Running, or started but not yet run: wait. Task Scheduler's own codes cover a localised Status.
+		if (/^running$/i.test(row.status) || row.lastResult === SCHED_S_TASK_RUNNING) {
+			lastState = row.status || "Running";
+			continue;
+		}
+		if (row.lastResult === SCHED_S_TASK_HAS_NOT_RUN) {
+			lastState = `${row.status || "Ready"} (not yet run)`;
+			continue;
+		}
+		return { kind: "completed", code: row.lastResult };
+	}
+	return { kind: "timeout", lastState };
 }
 
 /** A {@link WindowsRootDeps.probeAs} that uses a one-shot Scheduled Task as the (built-in) service account. Needs elevation. */
@@ -300,26 +394,25 @@ export function scheduledTaskProbe(
 	sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 	mintId: () => string = newProbeId,
 ): NonNullable<WindowsRootDeps["probeAs"]> {
-	return async (identity, scriptPath, probeId) => {
+	return async (identity, scriptPath, probeId): Promise<ProbeOutcome> => {
 		// The task is this invocation's own: unique name, created WITHOUT /F (a name that already exists is an error, never a task to replace),
 		// and deleted by that same name only.
 		const task = probeTaskName(probeId ?? mintId());
 		const builtin = /^nt authority\\(network service|local service)$/i.test(identity);
 		if (!builtin) throw new Error("The effective-access probe runs only as NETWORK SERVICE or LOCAL SERVICE; a named account needs its password, which this never asks for.");
-		await exec("schtasks", ["/Create", "/TN", task, "/SC", "ONCE", "/ST", "00:00", "/RU", identity, "/RL", "LIMITED", "/TR", `"${scriptPath}"`]);
 		try {
-			await exec("schtasks", ["/Run", "/TN", task]);
-			for (let i = 0; i < 30; i++) {
-				await sleep(1000);
-				const q = await exec("schtasks", ["/Query", "/TN", task, "/V", "/FO", "CSV"]);
-				// The STATUS CELL of the data row, not the text: `/V` prints a header whose last column is "Repeat: Stop If Still Running", so
-				// matching /Running/ over the whole output was always true and every probe timed out as "result unknown" (#1737).
-				const result = parseLastResult(q.stdout);
-				// Still running, or started but not yet run (a delayed start): wait. Task Scheduler's own codes cover a localised Status.
-				if (/^running$/i.test(parseTaskStatus(q.stdout) ?? "") || result === SCHED_S_TASK_RUNNING || result === SCHED_S_TASK_HAS_NOT_RUN) continue;
-				return result;
+			await exec("schtasks", ["/Create", "/TN", task, "/SC", "ONCE", "/ST", "00:00", "/RU", identity, "/RL", "LIMITED", "/TR", `"${scriptPath}"`]);
+		} catch (e) {
+			// Nothing was created, so there is nothing to delete — and a name collision must not delete the OTHER run's task.
+			return { kind: "launch_failed", step: "create", message: errText(e) };
+		}
+		try {
+			try {
+				await exec("schtasks", ["/Run", "/TN", task]);
+			} catch (e) {
+				return { kind: "launch_failed", step: "run", message: errText(e) };
 			}
-			return null;
+			return await awaitTaskOutcome(exec, sleep, task);
 		} finally {
 			await exec("schtasks", ["/Delete", "/F", "/TN", task]).catch(() => undefined);
 		}
@@ -383,13 +476,13 @@ export async function ensureWindowsRunnerRoot(deps: WindowsRootDeps, input: { fo
 		const probeId = (deps.newProbeId ?? newProbeId)();
 		const script = win32.join(root, probeScriptName(probeId));
 		deps.writeText(script, probeScript(layout, deps.userProfile, probeId));
-		let exit: number | null;
+		let exit: number | null | ProbeOutcome;
 		try {
 			exit = await deps.probeAs(identity, script, probeId);
 		} finally {
 			deps.removeFile(script);
 		}
-		const result = interpretProbeExit(exit);
+		const result = interpretProbeOutcome(exit);
 		if (!result.ok) throw new Error(`Effective-access check as ${identity} failed for ${root}: ${result.detail}`);
 		verified = "effective";
 		steps.push(result.detail);

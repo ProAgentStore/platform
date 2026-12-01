@@ -195,7 +195,9 @@ default. The service identity must be least-privilege — SYSTEM, an Administrat
 Setup is **idempotent**: every install, `pags up`, service restart and self-update sets the ACL if it has drifted and verifies it,
 and an unchanged root is left alone. Success is reported only after (1) the ACL is read back and matches this table exactly and (2) a
 one-shot task run **as the service account** can list the root, write and delete a file in `_work`, and **cannot** list the owner's
-profile. (The effective-access probe runs for the built-in service accounts; a dedicated named account is verified by its ACL
+profile. The probe says what happened — it could not start (create or run), it timed out (with the task's last state), it finished
+with an unexpected result (decimal and hex), or its result could not be read — and anything but a clean pass refuses the install.
+(The effective-access probe runs for the built-in service accounts; a dedicated named account is verified by its ACL
 because proving access as it would need its password, which PAGS never asks for.) The ACL check reads `icacls` output in English
 account names; on a localised Windows the grants (made by SID) still apply but the read-back may not recognise a name — set the
 display language to English for the install, or contact us.

@@ -2,12 +2,15 @@
  * #1272 — the machine-scoped Windows runner root: where it lives, the exact ACL, the proof it holds, and that setting it up again
  * changes nothing. Every effect goes through a fake Windows (windows-runner.fixture.ts); the real `icacls` is never run.
  */
+import { execFile } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
 	aclPlan,
+	awaitTaskOutcome,
 	assertMachineRoot,
 	ensureWindowsRunnerRoot,
 	interpretProbeExit,
+	interpretProbeOutcome,
 	isRetiredArchive,
 	isWithin,
 	layoutFor,
@@ -15,6 +18,7 @@ import {
 	NETWORK_SERVICE,
 	parseIcacls,
 	parseLastResult,
+	parseTaskRow,
 	parseTaskStatus,
 	probeScript,
 	probeScriptName,
@@ -250,14 +254,14 @@ describe("the access probe", () => {
 			return { stdout: args[0] === "/Query" ? '"TaskName","Status","Last Result"\r\n"x","Ready","0"\r\n' : "", stderr: "" };
 		};
 		const probe = scheduledTaskProbe(exec, async () => undefined);
-		expect(await probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe.cmd`)).toBe(0);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe.cmd`)).toEqual({ kind: "completed", code: 0 });
 		expect(calls.map((c) => c[1])).toEqual(["/Create", "/Run", "/Query", "/Delete"]);
 		expect(calls[0]).toEqual(expect.arrayContaining(["/RU", NETWORK_SERVICE, "/TR", `"${ROOT}\\.acl-probe.cmd"`]));
 		const failing = scheduledTaskProbe(async (_f, a) => {
 			if (a[0] === "/Run") throw new Error("run failed");
 			return { stdout: "", stderr: "" };
 		}, async () => undefined);
-		await expect(failing(NETWORK_SERVICE, "x")).rejects.toThrow(/run failed/);
+		expect(await failing(NETWORK_SERVICE, "x")).toMatchObject({ kind: "launch_failed", step: "run", message: expect.stringMatching(/run failed/) });
 	});
 
 	it("a named account is not probed (it would need a password this never asks for)", async () => {
@@ -288,6 +292,10 @@ interface TaskPlan {
 	exit?: number;
 	runFails?: boolean;
 	queryThrows?: boolean;
+	/** /Create itself fails (access denied, bad XML, a name that is taken). */
+	createFails?: boolean;
+	/** Answer every /Query with this text instead of the generated row. */
+	csv?: string;
 }
 
 function fakeScheduler(plans: Record<string, TaskPlan>) {
@@ -302,6 +310,7 @@ function fakeScheduler(plans: Record<string, TaskPlan>) {
 		const task = args[args.indexOf("/TN") + 1];
 		const plan = plans[task] ?? {};
 		if (verb === "/Create") {
+			if (plan.createFails) throw new Error("ERROR: Access is denied.");
 			if (tasks.has(task)) throw new Error(`ERROR: Cannot create a file when that file already exists. (${task})`);
 			tasks.set(task, { script: (args[args.indexOf("/TR") + 1] ?? "").replace(/^"|"$/g, ""), polls: 0 });
 			return { stdout: "", stderr: "" };
@@ -313,6 +322,7 @@ function fakeScheduler(plans: Record<string, TaskPlan>) {
 		}
 		if (verb === "/Query") {
 			if (plan.queryThrows) throw new Error("ERROR: query failed");
+			if (plan.csv !== undefined) return { stdout: plan.csv, stderr: "" };
 			const t = tasks.get(task) as FakeTask;
 			t.polls += 1;
 			if (t.polls <= (plan.notYetRunPolls ?? 0)) return { stdout: csvRow(task, "Ready", 267011), stderr: "" };
@@ -340,8 +350,8 @@ describe("scheduledTaskProbe isolation (#1739)", () => {
 		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 0 }, "PAGS-AclProbe-bbbb": { runningPolls: 3, exit: 3 } });
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
 		const [a, b] = await Promise.all([probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa"), probe(NETWORK_SERVICE, `${ROOT_B}\\.acl-probe-bbbb.cmd`, "bbbb")]);
-		expect(a).toBe(0);
-		expect(b).toBe(3);
+		expect(a).toEqual({ kind: "completed", code: 0 });
+		expect(b).toEqual({ kind: "completed", code: 3 });
 		expect(s.tasks.size).toBe(0);
 		expect(s.deleted.sort()).toEqual(["PAGS-AclProbe-aaaa", "PAGS-AclProbe-bbbb"]);
 	});
@@ -366,7 +376,7 @@ describe("scheduledTaskProbe isolation (#1739)", () => {
 		// A is done and gone; B's task is still there, still running, at the instant A deleted its own.
 		expect(s.atDelete[0]).toEqual({ deleting: "PAGS-AclProbe-aaaa", others: ["PAGS-AclProbe-bbbb"] });
 		expect(s.tasks.has("PAGS-AclProbe-bbbb")).toBe(true);
-		expect(await b).toBe(0);
+		expect(await b).toEqual({ kind: "completed", code: 0 });
 		expect(s.tasks.size).toBe(0);
 	});
 
@@ -375,8 +385,8 @@ describe("scheduledTaskProbe isolation (#1739)", () => {
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
 		const a = probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa");
 		const b = probe(NETWORK_SERVICE, `${ROOT_B}\\.acl-probe-bbbb.cmd`, "bbbb");
-		await expect(b).rejects.toThrow(/could not be started/);
-		expect(await a).toBe(0);
+		expect(await b).toMatchObject({ kind: "launch_failed", step: "run", message: expect.stringMatching(/could not be started/) });
+		expect(await a).toEqual({ kind: "completed", code: 0 });
 		expect(s.deleted.sort()).toEqual(["PAGS-AclProbe-aaaa", "PAGS-AclProbe-bbbb"]);
 		expect(s.tasks.size).toBe(0);
 	});
@@ -386,7 +396,7 @@ describe("scheduledTaskProbe isolation (#1739)", () => {
 		s.tasks.set("PAGS-AclProbe-zzzz", { script: "other", polls: 0 }); // somebody else's probe, mid-flight
 		s.tasks.set("Nightly-Backup", { script: "unrelated", polls: 0 });
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
-		await expect(probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa")).rejects.toThrow(/query failed/);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa")).toMatchObject({ kind: "unreadable", why: expect.stringMatching(/query failed/) });
 		expect([...s.tasks.keys()].sort()).toEqual(["Nightly-Backup", "PAGS-AclProbe-zzzz"]);
 		expect(s.deleted).toEqual(["PAGS-AclProbe-aaaa"]);
 	});
@@ -395,7 +405,7 @@ describe("scheduledTaskProbe isolation (#1739)", () => {
 		const s = fakeScheduler({});
 		s.tasks.set("PAGS-AclProbe-aaaa", { script: "someone-elses", polls: 0 });
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
-		await expect(probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa")).rejects.toThrow(/already exists/);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa")).toMatchObject({ kind: "launch_failed", step: "create", message: expect.stringMatching(/already exists/) });
 		expect(s.tasks.get("PAGS-AclProbe-aaaa")?.script).toBe("someone-elses");
 	});
 
@@ -477,7 +487,7 @@ describe("reading the task's result (#1737)", () => {
 		expect(CSV_HEADER).toMatch(/Still Running/);
 		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 0 } });
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
-		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toBe(0);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toEqual({ kind: "completed", code: 0 });
 		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(1);
 	});
 
@@ -491,31 +501,31 @@ describe("reading the task's result (#1737)", () => {
 	it("a delayed start (still 'not yet run', 267011) is waited for, and then its real result is used", async () => {
 		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { notYetRunPolls: 3, exit: 3 } });
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
-		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toBe(3);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toEqual({ kind: "completed", code: 3 });
 		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(4);
 	});
 
 	it("a task that runs for a while is waited for, then its exit code is returned", async () => {
 		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 5, exit: 2 } });
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
-		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toBe(2);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toEqual({ kind: "completed", code: 2 });
 	});
 
-	it("a task that never finishes times out as null — which interpretProbeExit refuses — and is still deleted", async () => {
+	it("a task that never finishes is a timeout naming its last state — never a result — and is still deleted", async () => {
 		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 1000 } });
 		const probe = scheduledTaskProbe(s.exec, yieldTurn);
 		const exit = await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
-		expect(exit).toBeNull();
-		expect(interpretProbeExit(exit).ok).toBe(false);
+		expect(exit).toMatchObject({ kind: "timeout", lastState: "Running" });
+		expect(interpretProbeOutcome(exit).ok).toBe(false);
 		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(30);
 		expect(s.tasks.size).toBe(0);
 	});
 
-	it("an unreadable query (no Last Result column) is an unknown result, never a pass", async () => {
+	it("an unreadable query (no Last Result column) is reported as unreadable, never a pass", async () => {
 		const probe = scheduledTaskProbe(async (_f, a) => ({ stdout: a[0] === "/Query" ? '"TaskName","Status"\r\n"x","Ready"\r\n' : "", stderr: "" }), yieldTurn);
 		const exit = await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
-		expect(exit).toBeNull();
-		expect(interpretProbeExit(exit).ok).toBe(false);
+		expect(exit).toMatchObject({ kind: "unreadable" });
+		expect(interpretProbeOutcome(exit).ok).toBe(false);
 	});
 });
 
@@ -524,4 +534,174 @@ describe("isRetiredArchive (#1738)", () => {
 		for (const f of ["proappstore-online.stale-20261105", "HeartFull-online.stale-20261105", "x.STALE-19990101", "owner--repo.stale-20260101"]) expect(isRetiredArchive(f), f).toBe(true);
 		for (const f of ["proappstore-online", "owner--repo", "o.stale-2026110", "o.stale-202611055", "o.stale-2026110x", "o-stale-20261105", "stale-20261105", "o.stale-20261105.bak", ""]) expect(isRetiredArchive(f), f).toBe(false);
 	});
+});
+
+// ── Typed probe outcomes (#1737) ─────────────────────────────────────────────────────────────────
+//
+// Invariant: a probe says WHAT happened — the task never started, it is still going, it ended with a result, or its result could not be
+// read — and only a completed run with exit code 0 proves access. Every other outcome makes `ensureWindowsRunnerRoot` throw.
+
+const LOCALISED_HEADER = CSV_HEADER.replace('"Status"', '"Statut"').replace('"Last Result"', '"Dernier résultat"');
+const withHeader = (header: string, task: string, status: string, last: number | string) => csvRow(task, status, last).replace(CSV_HEADER, header);
+
+/** `ensureWindowsRunnerRoot` over the fake scheduler, as the real install runs it. */
+const ensureVia = (s: ReturnType<typeof fakeScheduler>) => {
+	const m = fakeMachine();
+	return ensureWindowsRunnerRoot({ ...m, newProbeId: () => "aaaa", probeAs: scheduledTaskProbe(s.exec, yieldTurn) }, { folder: "proappstore-online" });
+};
+
+describe("what the access probe reports (#1737)", () => {
+	it("LAUNCH FAILURE at /Create: says it never started, names the step and the schtasks error, and deletes nothing", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { createFails: true } });
+		const out = await scheduledTaskProbe(s.exec, yieldTurn)(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
+		expect(out).toEqual({ kind: "launch_failed", step: "create", message: "ERROR: Access is denied." });
+		expect(s.calls.some((c) => c[1] === "/Delete")).toBe(false);
+		expect(s.tasks.size).toBe(0);
+		await expect(ensureVia(s)).rejects.toThrow(/could not start \(step: create\): ERROR: Access is denied\./);
+	});
+
+	it("LAUNCH FAILURE at /Run: the task was created, so it is deleted — and only it", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runFails: true } });
+		s.tasks.set("PAGS-AclProbe-other", { script: "not mine", polls: 0 });
+		const out = await scheduledTaskProbe(s.exec, yieldTurn)(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
+		expect(out).toMatchObject({ kind: "launch_failed", step: "run" });
+		expect(s.deleted).toEqual(["PAGS-AclProbe-aaaa"]);
+		expect([...s.tasks.keys()]).toEqual(["PAGS-AclProbe-other"]);
+	});
+
+	it("IN PROGRESS, then success: waits through Running, reads the result once it ends, and the install goes ahead", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 4, exit: 0 } });
+		const out = await scheduledTaskProbe(s.exec, yieldTurn)(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
+		expect(out).toEqual({ kind: "completed", code: 0 });
+		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(5);
+		expect(s.tasks.size).toBe(0);
+		expect((await ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 2, exit: 0 } }))).verified).toBe("effective");
+	});
+
+	it("CLEAR FAILURE, exit 2: the service cannot use its own root — the install is refused with that sentence", async () => {
+		await expect(ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 2 } }))).rejects.toThrow(/cannot list the runner root or write to its _work folder/);
+	});
+
+	it("CLEAR FAILURE, exit 3: the service CAN read the user profile — the install is refused", async () => {
+		await expect(ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 3 } }))).rejects.toThrow(/CAN read the user profile/);
+	});
+
+	it("COMPLETED NON-ZERO: an unexpected result is reported as a result, in decimal and hex, and is not access", async () => {
+		await expect(ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 1 } }))).rejects.toThrow(/completed with result 1 \(0x1\); access was not proved/);
+		// An HRESULT-sized code (access denied launching the script) keeps its hex form.
+		expect(interpretProbeOutcome({ kind: "completed", code: 2147942405 }).detail).toContain("(0x80070005)");
+	});
+
+	it("TIMEOUT: still Running past the poll limit — says so, names the last state, and the task is still deleted", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 1000 } });
+		await expect(ensureVia(s)).rejects.toThrow(/timed out; task was last seen as: Running/);
+		expect(s.tasks.size).toBe(0);
+		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(30);
+		// A task that never even began shows that, not "Running".
+		const idle = fakeScheduler({ "PAGS-AclProbe-aaaa": { notYetRunPolls: 1000 } });
+		await expect(ensureVia(idle)).rejects.toThrow(/last seen as: Ready \(not yet run\)/);
+	});
+
+	it("UNREADABLE, row too short: the Last Result cell is missing — reported as unreadable, with the reason", async () => {
+		const csv = `${CSV_HEADER}\r\n"PC","\\t","N/A","Ready","x"\r\n`;
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { csv } });
+		await expect(ensureVia(s)).rejects.toThrow(/result could not be read: the task row has only 5 cells/);
+		expect(s.tasks.size).toBe(0);
+	});
+
+	it("UNREADABLE, empty result: an empty Last Result cell is not a result", async () => {
+		await expect(ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { csv: csvRow("t", "Ready", "") } }))).rejects.toThrow(/the Last Result cell is empty/);
+		await expect(ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { csv: csvRow("t", "Ready", "N/A") } }))).rejects.toThrow(/the Last Result cell is "N\/A", not a number/);
+	});
+
+	it("UNREADABLE, query itself fails: reported as unreadable (the task is not there to read), not as a result", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { queryThrows: true } });
+		await expect(ensureVia(s)).rejects.toThrow(/result could not be read: could not query the task/);
+		expect(s.deleted).toEqual(["PAGS-AclProbe-aaaa"]);
+	});
+
+	it("LOCALISED headers, same cell count: Status and Last Result are read by position, so the real result is used", async () => {
+		const csv = withHeader(LOCALISED_HEADER, "t", "Ready", 3);
+		expect(csv).not.toContain('"Last Result"');
+		expect(parseTaskRow(csv)).toEqual({ ok: true, status: "Ready", lastResult: 3 });
+		await expect(ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { csv } }))).rejects.toThrow(/CAN read the user profile/);
+		expect((await ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { csv: withHeader(LOCALISED_HEADER, "t", "Ready", 0) } }))).verified).toBe("effective");
+	});
+
+	it("LOCALISED headers, cell count mismatch (or a layout it does not know): refused as unreadable, never guessed", async () => {
+		const short = CSV_HEADER.replace('"Author",', "").replace('"Last Result"', '"Dernier résultat"').replace('"Status"', '"Statut"');
+		const csv = csvRow("t", "Ready", 0).replace(CSV_HEADER, short);
+		expect(parseTaskRow(csv)).toMatchObject({ ok: false, why: expect.stringMatching(/column count mismatch/) });
+		await expect(ensureVia(fakeScheduler({ "PAGS-AclProbe-aaaa": { csv } }))).rejects.toThrow(/column count mismatch/);
+		expect(parseTaskRow('"A","B","C"\r\n"1","2","0"')).toMatchObject({ ok: false, why: expect.stringMatching(/unrecognised column layout \(3 columns/) });
+	});
+
+	it("success needs exit code 0 AND a readable result: no other outcome is ever ok", () => {
+		const outcomes = [
+			{ kind: "completed", code: 1 },
+			{ kind: "completed", code: 2 },
+			{ kind: "completed", code: 3 },
+			{ kind: "completed", code: 267011 },
+			{ kind: "timeout", lastState: "Running" },
+			{ kind: "unreadable", why: "x" },
+			{ kind: "launch_failed", step: "create", message: "x" },
+		] as const;
+		for (const o of outcomes) expect(interpretProbeOutcome(o).ok, JSON.stringify(o)).toBe(false);
+		expect(interpretProbeOutcome({ kind: "completed", code: 0 }).ok).toBe(true);
+		// An older caller's bare numbers still read as they did.
+		expect(interpretProbeOutcome(0).ok).toBe(true);
+		expect(interpretProbeOutcome(null).ok).toBe(false);
+	});
+});
+
+// ── The real Task Scheduler, opt-in (#1737) ──────────────────────────────────────────────────────
+//
+// The fake scheduler proves the logic; only the real `schtasks` proves its CSV. This runs two uniquely named tasks as the CURRENT USER
+// (never NETWORK SERVICE, never `PAGS-AclProbe-*`), reads them through the same `awaitTaskOutcome` the install uses, and deletes them.
+// Off by default: `PAGS_LIVE_SCHTASKS=1 npx vitest run --project integration packages/browser-runner/src/coding/windows-runner-root.test.ts`.
+const LIVE = process.platform === "win32" && process.env.PAGS_LIVE_SCHTASKS === "1";
+const liveExec = (file: string, args: string[]): Promise<{ stdout: string; stderr: string }> =>
+	new Promise((resolve, reject) => {
+		execFile(file, args, { encoding: "utf8", windowsHide: true }, (err, stdout, stderr) => (err ? reject(new Error(`${file} ${args[0]} failed: ${(stderr || stdout || err.message).trim()}`)) : resolve({ stdout, stderr })));
+	});
+
+describe.skipIf(!LIVE)("the real Task Scheduler, as the current user (#1737)", () => {
+	/**
+	 * A one-shot task of its own as the CURRENT USER, registered with an S4U logon so it starts without an interactive session or a password
+	 * (this shell, like the service, runs in session 0: an "Interactive only" task never starts there and sits at `Ready` / 267011).
+	 */
+	const register = (name: string, command: string) =>
+		liveExec("powershell", [
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			`$a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c ${command}'; $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Limited; Register-ScheduledTask -TaskName '${name}' -Action $a -Principal $p | Out-Null`,
+		]);
+	const cases = [
+		{ label: "exits 0 at once", command: "exit 0", code: 0 },
+		{ label: "exits 3 at once", command: "exit 3", code: 3 },
+		{ label: "runs for a few seconds, then exits 3 (the Running state is real)", command: "ping -n 4 127.0.0.1 >nul & exit 3", code: 3 },
+	];
+	for (const c of cases) {
+		it(`a one-shot task that ${c.label} is read as completed ${c.code}, from the real /V CSV, and is deleted`, async () => {
+			const name = `PAGS-AccessTest-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+			let created = false;
+			try {
+				await register(name, c.command);
+				created = true;
+				await liveExec("schtasks", ["/Run", "/TN", name]);
+				const outcome = await awaitTaskOutcome(liveExec, (ms) => new Promise((r) => setTimeout(r, ms)), name, 30);
+				expect(outcome).toEqual({ kind: "completed", code: c.code });
+				// The shape the positional fallback relies on, on this Windows.
+				const csv = (await liveExec("schtasks", ["/Query", "/TN", name, "/V", "/FO", "CSV"])).stdout;
+				const head = csv.split(/\r?\n/)[0].match(/"((?:[^"]|"")*)"/g) ?? [];
+				expect(head).toHaveLength(28);
+				expect(head[3]).toBe('"Status"');
+				expect(head[6]).toBe('"Last Result"');
+			} finally {
+				if (created) await liveExec("schtasks", ["/Delete", "/F", "/TN", name]).catch(() => undefined);
+			}
+			await expect(liveExec("schtasks", ["/Query", "/TN", name])).rejects.toThrow();
+		}, 90_000);
+	}
 });
