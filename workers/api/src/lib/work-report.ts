@@ -112,6 +112,8 @@ export const PARK_LIMIT_MS: Record<RunWaitReason, number> = {
 	// The machine went away (#1160). Its `waitingUntil` (a day, `RUNNER_PARK_MS`) outranks this; an hour past
 	// it only catches a park whose run died without closing it.
 	runner_away: 25 * 60 * 60 * 1000,
+	// A job the run is waiting on (#1736). Its `waitingUntil` (`JOB_PARK_MAX_MS`, two hours) outranks this; the hour past it only catches a park whose run died.
+	background_job: 3 * 60 * 60 * 1000,
 };
 
 /**
@@ -354,6 +356,8 @@ const PARKS: Record<RunWaitReason, Park> = {
 	runner_away: { why: "its PAGS runner connection is unavailable — it continues by itself when that connection recovers", deadline: "give_up" },
 	// "Being resumed" only while a retry is actually SCHEDULED — see `waitClause` for the park without one (#855).
 	platform_interrupt: { why: "it was interrupted by something other than the work and a retry is scheduled", deadline: "resume" },
+	// #1736: the run suspended its own turns on a job it started; the instant is when it stops waiting and looks again.
+	background_job: { why: "it is waiting for a background job it started in this session to finish — no model turns are spent while it waits", deadline: "resume" },
 };
 
 /**

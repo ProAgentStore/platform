@@ -112,6 +112,9 @@ export interface LoopRunRow {
  *                        is woken when the machine re-registers. Its deadline is a GIVE-UP
  *                        (`RUNNER_PARK_MS`): past it the run stops as `runner_gone`. Set from the
  *                        start of the disconnect (#1177), while the guard still polls.
+ *   background_job     — the run parked itself on a job it started in this session (#1736): no model turns and no
+ *                        step use until the job ends, session and checkout untouched. Its `waitingUntil` is a
+ *                        GIVE-UP (`JOB_PARK_MAX_MS`): past it the run resumes and is told the job did not finish.
  *
  * ── Why this is an array and not only a union (#596)
  *
@@ -124,7 +127,7 @@ export interface LoopRunRow {
  * Every table keyed by a park reason — `work-report.ts`'s `PARKS`, `coding-run-state.ts`'s
  * `PARK_GLOSS` — is a place a new member can go unhandled. This array is what lets a test walk them.
  */
-export const RUN_WAIT_REASONS = ["engine_limit", "human", "platform_interrupt", "engine_auth", "decision", "runner_away"] as const;
+export const RUN_WAIT_REASONS = ["engine_limit", "human", "platform_interrupt", "engine_auth", "decision", "runner_away", "background_job"] as const;
 
 export type RunWaitReason = (typeof RUN_WAIT_REASONS)[number];
 

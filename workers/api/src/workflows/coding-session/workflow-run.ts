@@ -902,7 +902,7 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 			// hard-blocked.
 			// A `stuck` asks a question too (#1234): a `human` park carried no ask — the blank question nobody could answer.
 			// A provider failing transiently is not the CLI's usage limit (#1344): it is an interruption with a retry scheduled.
-			const parkReason: RunWaitReason = result.outcome === "waiting" ? (result.waitKind === "transient" ? "platform_interrupt" : "engine_limit") : result.outcome === "needs_reauth" ? "engine_auth" : "decision";
+			const parkReason: RunWaitReason = result.outcome === "waiting" ? (result.waitKind === "transient" ? "platform_interrupt" : "engine_limit") : result.outcome === "needs_reauth" ? "engine_auth" : result.outcome === "waiting_job" ? "background_job" : "decision";
 			pauseEffects.clearAsk();
 			// A new provider outage gets the whole short ladder again once the engine has worked since the last one (#1362).
 			// Both facts come from journalled snapshots, so a replay resets it identically.

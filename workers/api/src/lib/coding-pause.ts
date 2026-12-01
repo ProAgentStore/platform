@@ -38,6 +38,7 @@ import { type DeepLink, deepLinkFor } from "./console-links.js";
 import { codingCardId } from "./coding-board.js";
 import { type CodingQuestionIssue, type CodingQuestionSource, questionSourceLead, questionSourceNotice } from "./coding-question-source.js";
 import { DECISION_PARK_MS, MAX_PARK_WAKES } from "./coding-park.js";
+import { type JobAlive, waitForJob } from "./background-job-park.js";
 
 async function resolveSource(deps: Pick<PauseDeps, "sourceIssue">): Promise<CodingQuestionSource> {
 	if (!deps.sourceIssue) return { status: "none", issue: null };
@@ -161,6 +162,18 @@ export interface PauseDeps {
 		resumeEngine: (parkedForMs: number) => Promise<{ line: string; moved: string | null } | { busy: string } | { blocked: string }>;
 	};
 	/**
+	 * Park on a background job the run started (#1736), at zero model cost. Absent for a run with no loop-run row, which nothing
+	 * could wake — `waitForJob` then hands the run back once rather than hang. `begin` records the park (`until` is its give-up) and
+	 * the Workflow instance to send events to; `wait` is `step.waitForEvent`, false on timeout; `check` is the runner status
+	 * check, journalled; `end` clears the park, once.
+	 */
+	jobPark?: {
+		begin: (jobId: string, until: number) => Promise<void>;
+		wait: (jobId: string, k: number, timeoutMs: number) => Promise<boolean>;
+		check: (jobId: string, k: number) => Promise<JobAlive>;
+		end: (k: number) => Promise<void>;
+	};
+	/**
 	 * Has the re-auth relay signed the engine in at or after `since` (#881)? What a run parked on
 	 * `needs_reauth` polls — the relay is driven by the owner from another device, so this record is
 	 * the only thing the two sides share.
@@ -277,6 +290,7 @@ export async function resolvePause(
 	const fellBack = await fallBackToNextEngine(deps, input);
 	if (fellBack) return fellBack;
 	if (result.outcome === "waiting") return waitForEngineReset(deps, input);
+	if (result.outcome === "waiting_job") return waitForJob(deps, input);
 	if (result.outcome === "needs_reauth") return waitForSignIn(deps, input);
 	if (result.outcome === "max_steps") return waitForIterationApproval(deps, input);
 	if (result.outcome !== "stuck" && result.outcome !== "needs_input") return { resume: false, result };
@@ -776,6 +790,9 @@ export function stopReasonFor(outcome: CodingOutcome): LoopStopReason {
 			return "escalated";
 		case "waiting":
 			return "engine_limit";
+		case "waiting_job":
+			// Never an ending: a job park resumes, is cancelled or is handed back (#1736). Mapped so a leak reads as a failure, not as success.
+			return "failed";
 		case "needs_reauth":
 			return "engine_auth";
 		case "engine_error":

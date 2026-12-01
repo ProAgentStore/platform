@@ -38,6 +38,8 @@ export interface CodingResult {
 	parts?: AskPart[];
 	/** On `waiting`: the reset instant the Engine named, unvalidated — the planner decides what it is worth. */
 	waitUntil?: string;
+	/** On `waiting_job` (#1736): the background job the run is parked on. */
+	waitJob?: { jobId: string; why: string };
 	/** On `waiting` read from the CLI's own words (#1344): when the limit lifts, placed in time by the planner. */
 	resetHint?: ResetHint;
 	/** On `waiting` (#1344): `transient` parks on a short ladder of its own, never the usage-limit budget. */
@@ -166,6 +168,13 @@ export async function runCodingLoop(deps: CodingDeps, goal: CodingGoal, opts: { 
 			transcript.push(`waiting: ${why}`);
 			await deps.onEvent?.("waiting", why);
 			return { outcome: "waiting", detail: why, waitUntil: decision.waitUntil.at, steps: step, transcript };
+		}
+		// A BACKGROUND JOB THE RUN STARTED IS NOT A REASON TO ASK AGAIN (#1736). Returned like `waiting`:
+		// durability belongs to the Workflow, which suspends model turns until the job's event arrives.
+		if (decision.waitJob) {
+			transcript.push(`waiting_job: ${decision.waitJob.jobId} — ${decision.waitJob.why}`);
+			await deps.onEvent?.("waiting", `background job ${decision.waitJob.jobId}: ${decision.waitJob.why}`);
+			return { outcome: "waiting_job", detail: decision.waitJob.why, waitJob: decision.waitJob, steps: step, transcript };
 		}
 		if (decision.stuck) {
 			// The Pilot reading "Not logged in" off the pane and escalating is the case the runs in

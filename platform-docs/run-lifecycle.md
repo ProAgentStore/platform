@@ -86,6 +86,7 @@ What running out *means* is entailed by the reason, and the two kinds demand opp
 | `engine_auth` | the coding engine is not signed in — sign it in with coding_engine_reauth, from any device | **gives up** — the run stops waiting, and the owner has until then to act |
 | `decision` | it is PARKED, waiting for YOUR ANSWER to a question | **gives up** — the run stops waiting, and the owner has until then to act |
 | `runner_away` | its PAGS runner connection is unavailable — it continues by itself when that connection recovers | **gives up** — the run stops waiting, and the owner has until then to act |
+| `background_job` | it is waiting for a background job it started in this session to finish — no model turns are spent while it waits | **resumes** — the run continues by itself, and the owner does nothing |
 
 <!-- /generated:run-wait-reasons -->
 

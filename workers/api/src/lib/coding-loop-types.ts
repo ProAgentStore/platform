@@ -161,7 +161,7 @@ export type CodingActionKind = { kind: "message"; text: string; author?: "pilot"
  * the re-auth relay lets them do from any device — so it is its own outcome, and the workflow parks
  * on it waiting for that relay to report success.
  */
-export type CodingOutcome = "done" | "stuck" | "needs_input" | "failed" | "max_steps" | "cancelled" | "waiting" | "needs_reauth" | "engine_error";
+export type CodingOutcome = "done" | "stuck" | "needs_input" | "failed" | "max_steps" | "cancelled" | "waiting" | "waiting_job" | "needs_reauth" | "engine_error";
 
 export interface CodingDecision {
 	pilotRouting?: PilotInferenceReply["pilotRouting"];
@@ -185,6 +185,8 @@ export interface CodingDecision {
 	 * ISO-8601 string that must carry an explicit offset to be believed — see `coding-wait.ts`.
 	 */
 	waitUntil?: { at?: string; why: string };
+	/** The brain parked the run on a background job it started in this session (#1736): no model turns until it finishes. */
+	waitJob?: { jobId: string; why: string };
 	usage?: { input: number; output: number };
 	/**
 	 * The provider stopped this decision at its output cap (#504).

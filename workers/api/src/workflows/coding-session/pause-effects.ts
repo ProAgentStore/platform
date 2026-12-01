@@ -11,6 +11,7 @@ import type { WorkflowStep } from "cloudflare:workers";
 import { captureAndAnnounceQuestion, HUMAN_ONLY_WAIT_MS } from "../../lib/coder-question-sweep.js";
 import { markAnswerApplied } from "../../lib/coder-question-store.js";
 import { codingPauseStatus } from "../../lib/coding-answer.js";
+import { backgroundJobEventType, checkJobAliveWithRunner, type JobAlive } from "../../lib/background-job-park.js";
 import { answerEventType, recordParkedWorkflow, recordParkMachine, releaseCheckout, resumeFromPark } from "../../lib/coding-park.js";
 import { askAnnouncement, whyBeyond } from "../../lib/coding-ask.js";
 import { clipMarked } from "../../lib/clip-marked.js";
@@ -287,6 +288,24 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 						if (!r.resumed) getObjective()?.replaced(); // a fresh engine has read nothing: the objective is owed to it again (#1019)
 						return { line: r.line, moved: r.moved };
 					},
+				}
+			: undefined,
+		// #1736: a job the run started parks at zero model cost; the session, process and checkout are NOT touched (the job is in them).
+		jobPark: loopRunId
+			? {
+					begin: (_jobId, until) =>
+						runRetry(`jpark-${round}`, async () => {
+							await recordParkedWorkflow(env, loopRunId, workflowInstanceId ?? loopRunId);
+							await recordLiveness(env, loopRunId, Date.now(), { reason: "background_job", until });
+							return null;
+						}).then(() => undefined),
+					wait: (jobId, k, timeoutMs) => step.waitForEvent(`jwait-${round}-${k}`, { type: backgroundJobEventType(jobId), timeout: timeoutMs }).then(() => true, () => false),
+					// No runner job registry exists yet, so with no probe this answers `unknown` — journalled so a replay reads back the same answer.
+					check: (jobId, k) => runRetry(`jcheck-${round}-${k}`, () => checkJobAliveWithRunner(jobId)) as Promise<JobAlive>,
+					end: (k) => runRetry(`junpark-${round}-${k}`, async () => {
+						await recordLiveness(env, loopRunId, Date.now(), null);
+						return null;
+					}).then(() => undefined),
 				}
 			: undefined,
 		applied: async () => void (parkedQuestionId && (await runRetry(`applied-${round}`, () => markAnswerApplied(env, parkedQuestionId as string, loopRunId ?? null)))),

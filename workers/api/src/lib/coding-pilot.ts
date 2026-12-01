@@ -135,6 +135,21 @@ export const CODING_TOOLS = [
 			required: ["why"],
 		},
 	},
+	// A BACKGROUND JOB the run itself started in this session (#1736). Without it, "the test is still running" had only
+	// send_message to come out as — a model turn spent on "wait", then another 19 seconds later, until the step cap.
+	{
+		name: "wait_for_job",
+		description:
+			"A background job YOU started in this session (a test run, a build, an install) is still running and there is nothing else to do until it ends. Use this instead of sending another message that only says to wait: the platform suspends your turns and your step count, keeps the session and checkout exactly as they are, and resumes you once, with the result, when the job finishes.",
+		parameters: {
+			type: "object",
+			properties: {
+				jobId: { type: "string", description: "A short name for the job, e.g. the command or log file you started it with. It is how the platform recognises its completion." },
+				why: { type: "string", description: "What the job is and what you will do when it ends." },
+			},
+			required: ["jobId", "why"],
+		},
+	},
 ] as const;
 
 /**
@@ -210,6 +225,8 @@ export function systemPromptBlocks(goal: CodingGoal): SystemPromptBlock[] {
 		// escalated correctly under the old vocabulary — `request_human` was the only honest move
 		// they had. The rule that matters is which of the two a usage window is, and why.
 		"- If the CLI reports ITS OWN usage or rate limit (a subscription window that resets), call wait_for_reset — NOT request_human. A human cannot resolve a usage window by taking over the session; the platform will sleep until it resets and resume you at the same step. Convert the reset time the terminal states into an absolute instant WITH an offset, using the current time given to you below; if the terminal states no reset time, omit it rather than guessing.",
+		// #1736. The loop's own spend of turns on "still running" is what this replaces.
+		"- If a background job YOU started in this session (tests, a build, an install) is still running and nothing else needs doing, call wait_for_job with its id — do NOT send further messages that only ask the coder to wait. The platform suspends your turns, keeps the session and checkout as they are, and resumes you once when the job ends. Use it only for a job you started here, never for a person or the CLI's usage limit.",
 		"",
 		// WHO IS WHO (#505). The runner writes your instruction to the CLI as `role: "user"`, so the
 		// CLI's transcript calls YOU "the user" — and a Pilot that reads that back reported to the
@@ -448,6 +465,12 @@ export function toDecision(call: { name: string; arguments: Record<string, unkno
 			// `at` is passed through UNVALIDATED. Judging it here would put the timezone rule in two
 			// places, and the planner is the one that knows the run's remaining budget.
 			return { waitUntil: { at: str(a.resetsAt) || undefined, why: str(a.why) || "the coding CLI reported its own usage limit" } };
+		case "wait_for_job": {
+			const jobId = str(a.jobId).trim();
+			// A job with no name cannot be recognised when it ends; refuse it rather than park on nothing.
+			if (!jobId || jobId.length > 80) return { stuck: { why: "wait_for_job needs a jobId of at most 80 characters" } };
+			return { waitJob: { jobId, why: str(a.why) || "a background job it started is still running" } };
+		}
 		default:
 			return { stuck: { why: `unknown tool ${call.name}` } };
 	}

@@ -14,7 +14,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { callRunner, decideCodingAction } = vi.hoisted(() => ({ callRunner: vi.fn(), decideCodingAction: vi.fn() }));
+const { callRunner, decideCodingAction, jobCheck } = vi.hoisted(() => ({ callRunner: vi.fn(), decideCodingAction: vi.fn(), jobCheck: vi.fn() }));
 vi.mock("../../lib/runner-client.js", async () => {
 	const actual = await vi.importActual<typeof import("../../lib/runner-client.js")>("../../lib/runner-client.js");
 	const conn = { kind: "relay", instanceId: "i1", runnerNode: "n1", relayName: "i1:node:n1" };
@@ -30,6 +30,11 @@ vi.mock("../../lib/coding-loop.js", async () => {
 	const actual = await vi.importActual<typeof import("../../lib/coding-loop.js")>("../../lib/coding-loop.js");
 	return { ...actual, decideCodingAction: (...a: unknown[]) => decideCodingAction(...a) };
 });
+// The runner has no job registry (#1736), so the fallback check is the one edge a test must be able to script.
+vi.mock("../../lib/background-job-park.js", async () => {
+	const actual = await vi.importActual<typeof import("../../lib/background-job-park.js")>("../../lib/background-job-park.js");
+	return { ...actual, checkJobAliveWithRunner: (...a: unknown[]) => jobCheck(...a) };
+});
 
 import type { WorkflowEvent, WorkflowStep } from "cloudflare:workers";
 import { runCodingSessionWorkflow } from "./workflow-run.js";
@@ -43,6 +48,7 @@ import type { Env } from "../../types.js";
 import { recordAnswer } from "../../lib/coder-question-store.js";
 import { requestCancel, isResumableStopReason } from "../../lib/agent-loop-store.js";
 import { DECISION_PARK_MS } from "../../lib/coding-park.js";
+import { backgroundJobEventType, BACKGROUND_JOB_PARK_FALLBACK_MS, JOB_PARK_MAX_MS, MAX_UNKNOWN_CHECKS, signalBackgroundJobDone } from "../../lib/background-job-park.js";
 
 // ── The harness ─────────────────────────────────────────────────────────────────────────────────
 
@@ -123,6 +129,8 @@ beforeEach(() => {
 	});
 	decisions = [{ finish: { status: "done", detail: "all green" } }];
 	decided = [];
+	jobCheck.mockReset();
+	jobCheck.mockImplementation(async () => ({ alive: "unknown" }));
 	decideCodingAction.mockReset();
 	decideCodingAction.mockImplementation(async (_env: unknown, _uid: unknown, p: { goal: CodingGoal }) => {
 		decided.push({ goal: structuredClone(p.goal) });
@@ -1311,5 +1319,138 @@ describe("a model fallback when every retry on the first model is spent (#1392)"
 		expect(loopRun().stop_reason).toBe("done");
 		expect(journal.order.filter((n) => n.startsWith("fallback-") || n === "provider-retry-policy")).toEqual([]);
 		expect(events()).toEqual([]);
+	});
+});
+
+// ── A background job the run started (#1736) ───────────────────────────────────────
+//
+// Invariant: while a run is parked on a job it started it spends NO model turns and NO steps, keeps its session and checkout, and is
+// resumed exactly once — by the job's event or by the bounded fallback check — never by a duplicate, stale or early signal.
+describe("a background job park (#1736)", () => {
+	const WAIT: CodingDecision = { waitJob: { jobId: "job-1", why: "npm test" } };
+	const DONE: CodingDecision = { finish: { status: "done", detail: "ok" } };
+	const parkRow = () => one<{ status: string; waiting_reason: string | null; waiting_until: number | null; workflow_instance_id: string | null }>("SELECT status, waiting_reason, waiting_until, workflow_instance_id FROM agent_loop_runs WHERE run_id = 'run-1'");
+	beforeEach(() => {
+		seedLoopRun();
+		decisions = [WAIT, DONE];
+	});
+	afterEach(() => vi.useRealTimers());
+
+	it("ZERO extra model turns while parked, the session and checkout kept, and exactly ONE decision after the event", async () => {
+		const journal = newJournal();
+		let atPark: { decisions: number; row: ReturnType<typeof parkRow>; calls: string[]; sleeps: number } | null = null;
+		journal.onEvent = async () => {
+			atPark = { decisions: decided.length, row: parkRow(), calls: runnerCalls.map((c) => c.path), sleeps: journal.sleeps.length };
+		};
+		const { result } = await run(params({ loopRunId: "run-1" }), journal);
+		expect(result.outcome).toBe("done");
+		// While waiting: one decision (the one that chose to wait), no sleep loop, no engine stop and no checkout release.
+		expect(atPark!.decisions).toBe(1);
+		expect(atPark!.sleeps).toBe(0);
+		expect(atPark!.calls).not.toContain("/coding/end");
+		expect(atPark!.calls).not.toContain("/coding/park-snapshot");
+		expect(atPark!.row).toMatchObject({ status: "running", waiting_reason: "background_job", workflow_instance_id: "run-1" });
+		expect(atPark!.row.waiting_until! - Date.now()).toBeGreaterThan(JOB_PARK_MAX_MS - 60_000);
+		expect(journal.events.map((e) => e.type)).toEqual([backgroundJobEventType("job-1")]);
+		// After the wake: exactly one more decision, told what became of the job; the park is cleared.
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain('The background job "job-1" reported completion');
+		expect(loopRun()).toMatchObject({ status: "completed", waiting_reason: null, waiting_until: null });
+	});
+
+	it("an early or duplicate event for a job that is still running starts nothing: it waits again, then resumes once", async () => {
+		jobCheck.mockResolvedValueOnce({ alive: true }).mockResolvedValue({ alive: false });
+		const journal = newJournal();
+		const { result } = await run(params({ loopRunId: "run-1" }), journal);
+		expect(result.outcome).toBe("done");
+		expect(journal.events.map((e) => e.name)).toEqual(["jwait-0-0", "jwait-0-1"]);
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain('has finished');
+	});
+
+	it("a missing event is recovered by the fallback check, a status check and not a model prompt", async () => {
+		jobCheck.mockResolvedValue({ alive: false });
+		const journal = newJournal();
+		journal.onEvent = async () => "timeout" as const;
+		const { result } = await run(params({ loopRunId: "run-1" }), journal);
+		expect(result.outcome).toBe("done");
+		expect(journal.events).toHaveLength(1);
+		expect(journal.events[0].timeout).toBe(BACKGROUND_JOB_PARK_FALLBACK_MS);
+		expect(decided).toHaveLength(2);
+		expect(loopRun().waiting_reason).toBeNull();
+	});
+
+	it("a job that is verifiably still running is never reported finished: the wait runs to its bound, then says so", async () => {
+		jobCheck.mockResolvedValue({ alive: true });
+		const journal = newJournal();
+		const t0 = Date.now();
+		let jumps = 0;
+		journal.onEvent = async () => {
+			if (!jumps++) vi.useFakeTimers({ toFake: ["Date"] });
+			vi.setSystemTime(t0 + jumps * 50 * 60_000);
+			return "timeout" as const;
+		};
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(journal.events.length).toBeGreaterThan(1);
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain("was still running after");
+		expect(decided[1].goal.resumeNote).not.toContain("has finished");
+	});
+
+	it("runner loss at the check reads as unknown, never as finished: it is retried, then the brain is handed the run with that said", async () => {
+		jobCheck.mockImplementation(async () => ({ alive: "unknown" }));
+		const journal = newJournal();
+		journal.onEvent = async () => "timeout" as const;
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(journal.events).toHaveLength(MAX_UNKNOWN_CHECKS);
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain("could not verify");
+	});
+
+	it("a cancel while parked ends the run `cancelled` through the normal path, with the park cleared", async () => {
+		const journal = newJournal();
+		journal.onEvent = async () => {
+			await requestCancel(env, "u1", "run-1");
+			return "timeout" as const;
+		};
+		const { result } = await run(params({ loopRunId: "run-1" }), journal);
+		expect(result.outcome).toBe("cancelled");
+		expect(loopRun().status).toBe("cancelled");
+		expect(decided).toHaveLength(1);
+		expect(journal.order).toContain("objective-queue-drain");
+	});
+
+	it("without a loop-run row nothing could wake the park, so it hands back once instead of hanging", async () => {
+		const journal = newJournal();
+		const { result } = await run(params(), journal);
+		expect(result.outcome).toBe("done");
+		expect(journal.events).toEqual([]);
+		expect(decided[1].goal.resumeNote).toContain("not available for this run");
+	});
+});
+
+describe("signalBackgroundJobDone: the producer sends only to a run parked on a job (#1736)", () => {
+	const sent: { type: string }[] = [];
+	const senv = () => ({ DB: d1.DB, CODING_SESSION: { get: async () => ({ sendEvent: async (e: { type: string }) => void sent.push(e) }) } }) as unknown as Parameters<typeof signalBackgroundJobDone>[0];
+	beforeEach(() => {
+		sent.length = 0;
+		seedLoopRun();
+		d1.exec("UPDATE agent_loop_runs SET workflow_instance_id = 'wf-1' WHERE run_id = 'run-1'");
+	});
+
+	it("a run that is not parked on a job is never sent anything (a duplicate after the wake, or a stale signal)", async () => {
+		expect(await signalBackgroundJobDone(senv(), "run-1", "job-1")).toBe("not_parked");
+		d1.exec("UPDATE agent_loop_runs SET waiting_reason = 'decision' WHERE run_id = 'run-1'");
+		expect(await signalBackgroundJobDone(senv(), "run-1", "job-1")).toBe("not_parked");
+		expect(sent).toEqual([]);
+	});
+
+	it("a parked run is sent the event for ITS job; another job's id is a different event type and cannot satisfy the wait", async () => {
+		d1.exec("UPDATE agent_loop_runs SET waiting_reason = 'background_job' WHERE run_id = 'run-1'");
+		expect(await signalBackgroundJobDone(senv(), "run-1", "job-1")).toBe("woken");
+		expect(await signalBackgroundJobDone(senv(), "run-1", "wrong-id")).toBe("woken");
+		expect(sent.map((e) => e.type)).toEqual([backgroundJobEventType("job-1"), backgroundJobEventType("wrong-id")]);
+		expect(backgroundJobEventType("job-1")).not.toBe(backgroundJobEventType("wrong-id"));
+		expect(backgroundJobEventType("a b:c")).toMatch(/^[A-Za-z0-9_-]+$/);
 	});
 });

@@ -110,6 +110,12 @@ export interface CodingIssue {
 
 /** What each park reason means for someone trying to get work moving again. */
 const PARK_GLOSS: Record<string, { what: string; fix: string; severity: "warn" | "info" }> = {
+	// #1736: nothing is wrong and nothing is wanted — the run is deliberately idle until its own job ends.
+	background_job: {
+		what: "the run is waiting for a background job it started in this session, spending no model turns",
+		fix: "Nothing to do — it resumes by itself when the job ends, or looks again at its fallback check. Stop the run to cancel the wait",
+		severity: "info",
+	},
 	engine_limit: {
 		what: "the engine reported its OWN usage limit and is refusing work",
 		fix: "Wait for the engine's limit to reset, or switch the session to another CLI engine (⚙ CLI engines)",
