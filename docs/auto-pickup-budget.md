@@ -42,3 +42,31 @@ Ticket pickup, issue classification, priority ordering and queueing currently us
 rules and make no model calls. Haiku is allowed for non-coding ticket selection/queueing work
 where a model is needed; no artificial model call or live benchmark is required for those roles.
 Provider usage still reports actual calls and models; this policy does not claim measured savings.
+
+## What wakes the picker (#1740)
+
+The picker (`runAutoPickup`) runs when it is woken, and there are three wakes. All three call the same code, so every guard below applies
+to each of them the same way:
+
+| Wake | When | Notes |
+|---|---|---|
+| **A run ends** | A coding run finishes and nothing is queued behind it (`wakeIdleCoder`). | The original wake (#1232, #1233). |
+| **A new issue is opened** | The GitHub App sends an `issues` `opened` event for a repository bound to an auto-pickup coder. | Signature-verified webhook (`POST /v1/github/webhook`). Needs the App to be subscribed to **Issues** events — an App setting, not part of this repository. |
+| **The idle sweep** | A timer, for coders with auto-pickup on that have nothing to do and did not just find nothing eligible (30 minutes). | The backstop for a missed event; unchanged. |
+
+A new-issue event is a **hint to run the picker, not an instruction to run that issue.** The event's own issue number is never passed on;
+the picker chooses exactly as it would after a run, by priority, exclusions, failures and age. So:
+
+- The one switch (`autoPickup.enabled`) decides; there is no second toggle. With it off, an event does nothing.
+- Only an active instance with a repository bound to the event's repository **and** an owner with a verified GitHub installation binding for
+  that installation id and that repository owner is woken. A delivery for an installation nobody here is bound to wakes nobody, and nothing about
+  who was woken is returned to GitHub.
+- Triage takes precedence when the coder brain's product-owner layer is on, as it does after a run.
+- Explicitly queued work goes first, and a busy, parked or paused coder is never interrupted: the picker refuses to pick while the coder has queued or running
+  work, exactly as it does for the other two wakes. Pause, question, runner-readiness and budget gates, the daily and attempt caps, the start guard and
+  the admission cooldown are the picker's own and are unchanged.
+- A replayed delivery, an overlapping run end or sweep, and a simultaneous manual queue meet the same atomic admission claim, so the same issue
+  is admitted once. A later wake that finds an entry an earlier one admitted only nudges that entry again.
+- One delivery wakes at most 25 coders; the sweep reaches any beyond that.
+- The trigger and the picker's answer are written to the platform event log (`auto_pickup.issue_opened_wake`) without the issue's title or
+  body. The picker's own `auto_pickup_log` rows are written as before.

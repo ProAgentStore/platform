@@ -12,6 +12,7 @@ import type { GithubInstallationSyncResponse } from "../agent-types.js";
 import { logEvent } from "../lib/events.js";
 import { clipMarked } from "../lib/clip-marked.js";
 import { resumeRunsOnCiCompletion, verifyGithubSignature } from "../lib/ci-resume.js";
+import { wakeCodersOnIssueOpened } from "../lib/issue-opened-wake.js";
 import type { Env } from "../types.js";
 
 /**
@@ -27,18 +28,31 @@ githubRoutes.get("/status", (c) => c.json({ configured: githubAppConfigured(c.en
 
 /**
  * GitHub App webhook (#1325) — NO session, signature-verified. `workflow_run` completions resume coding
- * runs parked on that commit's CI; every other event is acknowledged and ignored.
+ * runs parked on that commit's CI, and an `issues` `opened` event wakes the auto-pickup coders bound to that repo (#1740); every other
+ * event is acknowledged and ignored.
  */
 githubRoutes.post("/webhook", async (c) => {
 	if (!c.env.GITHUB_WEBHOOK_SECRET) return c.json({ error: "Webhook not configured" }, 503);
 	const body = await c.req.text();
 	if (!(await verifyGithubSignature(body, c.req.header("x-hub-signature-256"), c.env.GITHUB_WEBHOOK_SECRET))) return c.json({ error: "Invalid signature" }, 401);
-	if (c.req.header("x-github-event") !== "workflow_run") return c.json({ received: true });
+	const event = c.req.header("x-github-event");
+	if (event !== "workflow_run" && event !== "issues") return c.json({ received: true });
 	let payload: unknown;
 	try {
 		payload = JSON.parse(body);
 	} catch {
 		return c.json({ error: "Invalid payload" }, 400);
+	}
+	if (event === "issues") {
+		// #1740: a new issue is a HINT to run the existing picker for the coders bound to that repo and installation. Answered at once and
+		// not described — the picker's GitHub reads can outlast GitHub's delivery timeout, and nothing about who was woken goes back out.
+		const work = wakeCodersOnIssueOpened(c.env, payload).catch(() => undefined);
+		try {
+			c.executionCtx.waitUntil(work);
+		} catch {
+			await work; // no execution context (a test, a non-Worker host): do the work before answering
+		}
+		return c.json({ received: true });
 	}
 	const result = await resumeRunsOnCiCompletion(c.env, payload).catch((e) => ({ ignored: `failed: ${e instanceof Error ? e.message : String(e)}` }));
 	return c.json({ received: true, ...result });
