@@ -32,6 +32,7 @@
  *
  * Every system effect goes through the injected `exec`/`fs` so this is testable on any OS; it refuses to run off Windows.
  */
+import { randomBytes } from "node:crypto";
 import { win32 } from "node:path";
 
 /** The built-in account the runner's `--runasservice` uses. Shared by services, so it gets this one root and nothing else. */
@@ -196,8 +197,8 @@ export function verifyAcl(aces: readonly Ace[], identity: string): AclViolation[
  * characters and a root path plus quoting would not fit). Exits 0 only if the identity can list the root, create and delete a file
  * in `_work`, and CANNOT list the owner's profile. Exit 2 = cannot use its own root; exit 3 = it can see the profile.
  */
-export function probeScript(layout: RunnerRootLayout, profileDir: string): string {
-	const marker = win32.join(layout.work, ".acl-probe");
+export function probeScript(layout: RunnerRootLayout, profileDir: string, probeId?: string): string {
+	const marker = win32.join(layout.work, probeId ? `.acl-probe-${probeId}` : ".acl-probe");
 	return [
 		"@echo off",
 		`dir "${layout.root}" >nul 2>&1 || exit /b 2`,
@@ -209,14 +210,26 @@ export function probeScript(layout: RunnerRootLayout, profileDir: string): strin
 	].join("\r\n");
 }
 
+/** @deprecated The script is per-invocation ({@link probeScriptName}); kept so existing references compile. */
 export const PROBE_SCRIPT_NAME = ".acl-probe.cmd";
+
+/**
+ * A probe's own identity (#1739). Two installs on one machine ran the access check at the same time and shared ONE task name, so
+ * each run's `/Create /F` replaced the other's task and each run's cleanup deleted it. Everything a probe creates — its task, its
+ * script, its marker file — is named with this id, so a run can only ever touch what it made.
+ */
+export const newProbeId = (): string => randomBytes(4).toString("hex");
+export const probeScriptName = (probeId: string): string => `.acl-probe-${probeId}.cmd`;
+export const probeTaskName = (probeId: string): string => `${PROBE_TASK_PREFIX}-${probeId}`;
 
 export interface ProbeResult {
 	ok: boolean;
 	detail: string;
 }
 
-export const PROBE_TASK = "PAGS-AclProbe";
+export const PROBE_TASK_PREFIX = "PAGS-AclProbe";
+/** @deprecated Use {@link probeTaskName}: a fixed task name is shared between concurrent runs (#1739). */
+export const PROBE_TASK = PROBE_TASK_PREFIX;
 
 /** Interpret the exit code the probe task reported. */
 export function interpretProbeExit(code: number | null): ProbeResult {
@@ -238,6 +251,19 @@ export function parseLastResult(csv: string): number | null {
 	return Number.isFinite(n) ? n : null;
 }
 
+/** The task's "Status" cell (`Ready`, `Running`, …) from the same CSV, read from the DATA row — the header row also says "Running" (#1737, #1739). */
+export function parseTaskStatus(csv: string): string | null {
+	const lines = csv.split(/\r?\n/).filter(Boolean);
+	if (lines.length < 2) return null;
+	const cells = (l: string) => [...l.matchAll(/"((?:[^"]|"")*)"/g)].map((m) => m[1].replace(/""/g, '"'));
+	const idx = cells(lines[0]).findIndex((h) => /^status$/i.test(h));
+	return idx < 0 ? null : (cells(lines[1])[idx] ?? null);
+}
+
+/** Task Scheduler's own "Last Result" values for a task that has not produced one: running now, and not yet run (a delayed start). */
+const SCHED_S_TASK_RUNNING = 267009;
+const SCHED_S_TASK_HAS_NOT_RUN = 267011;
+
 export interface WindowsRootDeps {
 	platform: NodeJS.Platform;
 	/** `%ProgramData%`. */
@@ -250,27 +276,44 @@ export interface WindowsRootDeps {
 	exec: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
 	writeText: (path: string, content: string) => void;
 	removeFile: (path: string) => void;
-	/** Run the script at `scriptPath` as `identity` and resolve with its exit code. Optional: without it only the static check runs. */
-	probeAs?: (identity: string, scriptPath: string) => Promise<number | null>;
+	/**
+	 * Run the script at `scriptPath` as `identity` and resolve with its exit code. Optional: without it only the static check runs.
+	 * `probeId` is this invocation's identity (#1739): the probe names its task with it, so concurrent probes cannot meet.
+	 */
+	probeAs?: (identity: string, scriptPath: string, probeId?: string) => Promise<number | null>;
 	sleep?: (ms: number) => Promise<void>;
+	/** Mints a probe id. Injectable for tests; the default is random. */
+	newProbeId?: () => string;
 }
 
 /** A {@link WindowsRootDeps.probeAs} that uses a one-shot Scheduled Task as the (built-in) service account. Needs elevation. */
-export function scheduledTaskProbe(exec: WindowsRootDeps["exec"], sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): NonNullable<WindowsRootDeps["probeAs"]> {
-	return async (identity, scriptPath) => {
+export function scheduledTaskProbe(
+	exec: WindowsRootDeps["exec"],
+	sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+	mintId: () => string = newProbeId,
+): NonNullable<WindowsRootDeps["probeAs"]> {
+	return async (identity, scriptPath, probeId) => {
+		// The task is this invocation's own: unique name, created WITHOUT /F (a name that already exists is an error, never a task to replace),
+		// and deleted by that same name only.
+		const task = probeTaskName(probeId ?? mintId());
 		const builtin = /^nt authority\\(network service|local service)$/i.test(identity);
 		if (!builtin) throw new Error("The effective-access probe runs only as NETWORK SERVICE or LOCAL SERVICE; a named account needs its password, which this never asks for.");
-		await exec("schtasks", ["/Create", "/F", "/TN", PROBE_TASK, "/SC", "ONCE", "/ST", "00:00", "/RU", identity, "/RL", "LIMITED", "/TR", `"${scriptPath}"`]);
+		await exec("schtasks", ["/Create", "/TN", task, "/SC", "ONCE", "/ST", "00:00", "/RU", identity, "/RL", "LIMITED", "/TR", `"${scriptPath}"`]);
 		try {
-			await exec("schtasks", ["/Run", "/TN", PROBE_TASK]);
+			await exec("schtasks", ["/Run", "/TN", task]);
 			for (let i = 0; i < 30; i++) {
 				await sleep(1000);
-				const q = await exec("schtasks", ["/Query", "/TN", PROBE_TASK, "/V", "/FO", "CSV"]);
-				if (!/Running/i.test(q.stdout)) return parseLastResult(q.stdout);
+				const q = await exec("schtasks", ["/Query", "/TN", task, "/V", "/FO", "CSV"]);
+				// The STATUS CELL of the data row, not the text: `/V` prints a header whose last column is "Repeat: Stop If Still Running", so
+				// matching /Running/ over the whole output was always true and every probe timed out as "result unknown" (#1737).
+				const result = parseLastResult(q.stdout);
+				// Still running, or started but not yet run (a delayed start): wait. Task Scheduler's own codes cover a localised Status.
+				if (/^running$/i.test(parseTaskStatus(q.stdout) ?? "") || result === SCHED_S_TASK_RUNNING || result === SCHED_S_TASK_HAS_NOT_RUN) continue;
+				return result;
 			}
 			return null;
 		} finally {
-			await exec("schtasks", ["/Delete", "/F", "/TN", PROBE_TASK]).catch(() => undefined);
+			await exec("schtasks", ["/Delete", "/F", "/TN", task]).catch(() => undefined);
 		}
 	};
 }
@@ -329,11 +372,12 @@ export async function ensureWindowsRunnerRoot(deps: WindowsRootDeps, input: { fo
 
 	let verified: EnsureResult["verified"] = "static";
 	if (deps.probeAs) {
-		const script = win32.join(root, PROBE_SCRIPT_NAME);
-		deps.writeText(script, probeScript(layout, deps.userProfile));
+		const probeId = (deps.newProbeId ?? newProbeId)();
+		const script = win32.join(root, probeScriptName(probeId));
+		deps.writeText(script, probeScript(layout, deps.userProfile, probeId));
 		let exit: number | null;
 		try {
-			exit = await deps.probeAs(identity, script);
+			exit = await deps.probeAs(identity, script, probeId);
 		} finally {
 			deps.removeFile(script);
 		}

@@ -14,7 +14,9 @@ import {
 	NETWORK_SERVICE,
 	parseIcacls,
 	parseLastResult,
+	parseTaskStatus,
 	probeScript,
+	probeScriptName,
 	profileRoots,
 	scheduledTaskProbe,
 	validateServiceIdentity,
@@ -259,5 +261,259 @@ describe("the access probe", () => {
 
 	it("a named account is not probed (it would need a password this never asks for)", async () => {
 		await expect(scheduledTaskProbe(async () => ({ stdout: "", stderr: "" }))("PC\\svc", "x")).rejects.toThrow(/only as NETWORK SERVICE/);
+	});
+});
+
+// ── Concurrent and delayed probes (#1739, #1737) ─────────────────────────────────────────────────
+//
+// Invariant: a probe can only ever create, read and delete what IT made. Two installs ran the access check at the same time under ONE
+// fixed task name, so one run's `/Create /F` replaced the other's task and its cleanup deleted it — one failed with a missing task, the
+// other with no result. The fake Task Scheduler below keeps tasks by their full name, as the real one does.
+
+const CSV_HEADER =
+	'"HostName","TaskName","Next Run Time","Status","Logon Mode","Last Run Time","Last Result","Author","Task To Run","Start In","Comment","Scheduled Task State","Idle Time","Power Management","Run As User","Delete Task If Not Rescheduled","Stop Task If Runs X Hours and X Mins","Schedule","Schedule Type","Start Time","Start Date","End Date","Days","Months","Repeat: Every","Repeat: Until: Time","Repeat: Until: Duration","Repeat: Stop If Still Running"';
+const csvRow = (task: string, status: string, last: number | string) =>
+	`${CSV_HEADER}\r\n"PC","\\${task}","N/A","${status}","Interactive/Background","11/30/1999 12:00:00 AM","${last}","a","x","N/A","N/A","Enabled","Disabled","Stop On Battery Mode","NETWORK SERVICE","Disabled","72:00:00","Scheduling data is not available in this format.","One Time Only","12:00:00 AM","1/1/2026","N/A","N/A","N/A","Disabled","Disabled","Disabled","Disabled"\r\n`;
+
+interface FakeTask {
+	script: string;
+	polls: number;
+}
+
+/** What a task answers, by name: how many polls it stays `Running`, then its exit code. */
+interface TaskPlan {
+	runningPolls?: number;
+	notYetRunPolls?: number;
+	exit?: number;
+	runFails?: boolean;
+	queryThrows?: boolean;
+}
+
+function fakeScheduler(plans: Record<string, TaskPlan>) {
+	const tasks = new Map<string, FakeTask>();
+	const calls: string[][] = [];
+	const deleted: string[] = [];
+	/** What was in the scheduler at the instant each delete ran — the proof one run's cleanup left the other's task alone. */
+	const atDelete: Array<{ deleting: string; others: string[] }> = [];
+	const exec = async (file: string, args: string[]) => {
+		calls.push([file, ...args]);
+		const verb = args[0];
+		const task = args[args.indexOf("/TN") + 1];
+		const plan = plans[task] ?? {};
+		if (verb === "/Create") {
+			if (tasks.has(task)) throw new Error(`ERROR: Cannot create a file when that file already exists. (${task})`);
+			tasks.set(task, { script: (args[args.indexOf("/TR") + 1] ?? "").replace(/^"|"$/g, ""), polls: 0 });
+			return { stdout: "", stderr: "" };
+		}
+		if (!tasks.has(task)) throw new Error(`ERROR: The system cannot find the file specified. (${task})`);
+		if (verb === "/Run") {
+			if (plan.runFails) throw new Error("ERROR: the task could not be started");
+			return { stdout: "", stderr: "" };
+		}
+		if (verb === "/Query") {
+			if (plan.queryThrows) throw new Error("ERROR: query failed");
+			const t = tasks.get(task) as FakeTask;
+			t.polls += 1;
+			if (t.polls <= (plan.notYetRunPolls ?? 0)) return { stdout: csvRow(task, "Ready", 267011), stderr: "" };
+			if (t.polls <= (plan.notYetRunPolls ?? 0) + (plan.runningPolls ?? 0)) return { stdout: csvRow(task, "Running", 267009), stderr: "" };
+			return { stdout: csvRow(task, "Ready", plan.exit ?? 0), stderr: "" };
+		}
+		if (verb === "/Delete") {
+			atDelete.push({ deleting: task, others: [...tasks.keys()].filter((k) => k !== task) });
+			deleted.push(task);
+			tasks.delete(task);
+			return { stdout: "", stderr: "" };
+		}
+		return { stdout: "", stderr: "" };
+	};
+	return { tasks, calls, deleted, atDelete, exec };
+}
+
+const ROOT_B = "C:\\ProgramData\\ProAgentStore\\actions-runner\\heartfull-online";
+const yieldTurn = async () => {
+	await Promise.resolve();
+};
+
+describe("scheduledTaskProbe isolation (#1739)", () => {
+	it("two concurrent probes on different roots each get THEIR OWN result, and both clean up", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 0 }, "PAGS-AclProbe-bbbb": { runningPolls: 3, exit: 3 } });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		const [a, b] = await Promise.all([probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa"), probe(NETWORK_SERVICE, `${ROOT_B}\\.acl-probe-bbbb.cmd`, "bbbb")]);
+		expect(a).toBe(0);
+		expect(b).toBe(3);
+		expect(s.tasks.size).toBe(0);
+		expect(s.deleted.sort()).toEqual(["PAGS-AclProbe-aaaa", "PAGS-AclProbe-bbbb"]);
+	});
+
+	it("each task runs ITS OWN script — the one created for it, never the other root's", async () => {
+		const s = fakeScheduler({});
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		await Promise.all([probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa"), probe(NETWORK_SERVICE, `${ROOT_B}\\.acl-probe-bbbb.cmd`, "bbbb")]);
+		const created = s.calls.filter((c) => c[1] === "/Create");
+		expect(created.find((c) => c.includes("PAGS-AclProbe-aaaa"))).toEqual(expect.arrayContaining([`"${ROOT}\\.acl-probe-aaaa.cmd"`]));
+		expect(created.find((c) => c.includes("PAGS-AclProbe-bbbb"))).toEqual(expect.arrayContaining([`"${ROOT_B}\\.acl-probe-bbbb.cmd"`]));
+		// Never `/Create /F`: a name that already exists is an error, not a task to replace.
+		expect(created.every((c) => !c.includes("/F"))).toBe(true);
+	});
+
+	it("one probe finishing and cleaning up cannot delete the task of another still running", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 0 }, "PAGS-AclProbe-bbbb": { runningPolls: 4, exit: 0 } });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		const b = probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-bbbb.cmd`, "bbbb");
+		const a = probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa");
+		await a;
+		// A is done and gone; B's task is still there, still running, at the instant A deleted its own.
+		expect(s.atDelete[0]).toEqual({ deleting: "PAGS-AclProbe-aaaa", others: ["PAGS-AclProbe-bbbb"] });
+		expect(s.tasks.has("PAGS-AclProbe-bbbb")).toBe(true);
+		expect(await b).toBe(0);
+		expect(s.tasks.size).toBe(0);
+	});
+
+	it("a failed /Run cleans up only its own task and leaves the other probe's result intact", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 2, exit: 0 }, "PAGS-AclProbe-bbbb": { runFails: true } });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		const a = probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa");
+		const b = probe(NETWORK_SERVICE, `${ROOT_B}\\.acl-probe-bbbb.cmd`, "bbbb");
+		await expect(b).rejects.toThrow(/could not be started/);
+		expect(await a).toBe(0);
+		expect(s.deleted.sort()).toEqual(["PAGS-AclProbe-aaaa", "PAGS-AclProbe-bbbb"]);
+		expect(s.tasks.size).toBe(0);
+	});
+
+	it("a probe that throws mid-wait deletes its own task and nothing else, including a task it did not make", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { queryThrows: true } });
+		s.tasks.set("PAGS-AclProbe-zzzz", { script: "other", polls: 0 }); // somebody else's probe, mid-flight
+		s.tasks.set("Nightly-Backup", { script: "unrelated", polls: 0 });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		await expect(probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa")).rejects.toThrow(/query failed/);
+		expect([...s.tasks.keys()].sort()).toEqual(["Nightly-Backup", "PAGS-AclProbe-zzzz"]);
+		expect(s.deleted).toEqual(["PAGS-AclProbe-aaaa"]);
+	});
+
+	it("a name collision fails closed instead of replacing the other task", async () => {
+		const s = fakeScheduler({});
+		s.tasks.set("PAGS-AclProbe-aaaa", { script: "someone-elses", polls: 0 });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		await expect(probe(NETWORK_SERVICE, `${ROOT}\\.acl-probe-aaaa.cmd`, "aaaa")).rejects.toThrow(/already exists/);
+		expect(s.tasks.get("PAGS-AclProbe-aaaa")?.script).toBe("someone-elses");
+	});
+
+	it("without an id passed in, it mints its own — two such probes never share a task", async () => {
+		const s = fakeScheduler({});
+		let n = 0;
+		const probe = scheduledTaskProbe(s.exec, yieldTurn, () => `id${++n}`);
+		await Promise.all([probe(NETWORK_SERVICE, `${ROOT}\\a.cmd`), probe(NETWORK_SERVICE, `${ROOT_B}\\b.cmd`)]);
+		expect(s.deleted.sort()).toEqual(["PAGS-AclProbe-id1", "PAGS-AclProbe-id2"]);
+	});
+});
+
+describe("ensureWindowsRunnerRoot gives each probe its own script and marker (#1739)", () => {
+	it("two probes on the SAME root use different scripts and different marker files, and each removes only its own script", async () => {
+		const m = fakeMachine();
+		const seen: Array<{ id: string; script: string; body: string; others: string[] }> = [];
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		let arrived = 0;
+		const ids = ["aaaa", "bbbb"];
+		const run = (id: string) =>
+			ensureWindowsRunnerRoot(
+				{
+					...m,
+					newProbeId: () => id,
+					probeAs: async (_identity, script, probeId) => {
+						seen.push({ id: probeId ?? "", script, body: m.files.get(script) ?? "", others: [...m.files.keys()].filter((f) => f.includes(".acl-probe-") && f !== script) });
+						// Both scripts exist at the same time before either finishes.
+						if (++arrived === ids.length) release();
+						await gate;
+						return 0;
+					},
+				},
+				{ folder: "proappstore-online" },
+			);
+		await Promise.all(ids.map(run));
+		const [a, b] = seen.sort((x, y) => x.id.localeCompare(y.id));
+		expect(a.script).toBe(`${ROOT}\\${probeScriptName("aaaa")}`);
+		expect(b.script).toBe(`${ROOT}\\${probeScriptName("bbbb")}`);
+		expect(a.script).not.toBe(b.script);
+		expect(a.body).toContain(`${ROOT}\\_work\\.acl-probe-aaaa`);
+		expect(b.body).toContain(`${ROOT}\\_work\\.acl-probe-bbbb`);
+		expect(a.body).not.toContain("acl-probe-bbbb");
+		expect(m.files.has(a.script)).toBe(false);
+		expect(m.files.has(b.script)).toBe(false);
+	});
+
+	it("a probe that throws removes its own script and leaves another run's script alone", async () => {
+		const m = fakeMachine();
+		const other = `${ROOT}\\${probeScriptName("zzzz")}`;
+		m.files.set(other, "another run's probe");
+		await expect(
+			ensureWindowsRunnerRoot(
+				{
+					...m,
+					newProbeId: () => "aaaa",
+					probeAs: async () => {
+						throw new Error("cancelled");
+					},
+				},
+				{ folder: "proappstore-online" },
+			),
+		).rejects.toThrow(/cancelled/);
+		expect(m.files.has(`${ROOT}\\${probeScriptName("aaaa")}`)).toBe(false);
+		expect(m.files.get(other)).toBe("another run's probe");
+	});
+
+	it("still fails closed: a probe that cannot read the root, or can read the profile, is not an install", async () => {
+		for (const exit of [2, 3, null]) {
+			const m = fakeMachine();
+			m.probeExit.value = exit;
+			await expect(ensureWindowsRunnerRoot(m, { folder: "proappstore-online" })).rejects.toThrow(/Effective-access check/);
+		}
+	});
+});
+
+describe("reading the task's result (#1737)", () => {
+	it("the CSV HEADER says 'Running' too: only the data row's status decides, so a finished task is read at once", async () => {
+		expect(CSV_HEADER).toMatch(/Still Running/);
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { exit: 0 } });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toBe(0);
+		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(1);
+	});
+
+	it("reads the Status cell of the data row, not the text of the output", () => {
+		expect(parseTaskStatus(csvRow("t", "Ready", 0))).toBe("Ready");
+		expect(parseTaskStatus(csvRow("t", "Running", 267009))).toBe("Running");
+		expect(parseTaskStatus("")).toBeNull();
+		expect(parseTaskStatus('"A","B"\r\n"1","2"')).toBeNull();
+	});
+
+	it("a delayed start (still 'not yet run', 267011) is waited for, and then its real result is used", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { notYetRunPolls: 3, exit: 3 } });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toBe(3);
+		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(4);
+	});
+
+	it("a task that runs for a while is waited for, then its exit code is returned", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 5, exit: 2 } });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		expect(await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa")).toBe(2);
+	});
+
+	it("a task that never finishes times out as null — which interpretProbeExit refuses — and is still deleted", async () => {
+		const s = fakeScheduler({ "PAGS-AclProbe-aaaa": { runningPolls: 1000 } });
+		const probe = scheduledTaskProbe(s.exec, yieldTurn);
+		const exit = await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
+		expect(exit).toBeNull();
+		expect(interpretProbeExit(exit).ok).toBe(false);
+		expect(s.calls.filter((c) => c[1] === "/Query")).toHaveLength(30);
+		expect(s.tasks.size).toBe(0);
+	});
+
+	it("an unreadable query (no Last Result column) is an unknown result, never a pass", async () => {
+		const probe = scheduledTaskProbe(async (_f, a) => ({ stdout: a[0] === "/Query" ? '"TaskName","Status"\r\n"x","Ready"\r\n' : "", stderr: "" }), yieldTurn);
+		const exit = await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
+		expect(exit).toBeNull();
+		expect(interpretProbeExit(exit).ok).toBe(false);
 	});
 });
