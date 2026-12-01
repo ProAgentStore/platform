@@ -173,7 +173,8 @@ C:\ProgramData\ProAgentStore\actions-runner\<org>          (or <owner>--<repo> f
 
 **Installing a service-managed runner under `C:\Users\<user>` is prohibited.** PAGS will not do it (the install refuses if the
 machine root is unavailable rather than falling back), and a runner a person installs there by hand is treated as legacy and
-migrated (below). Do not "fix" a runner that fails to start by granting `NETWORK SERVICE` (or anything else) access through a
+migrated (below). A folder renamed `<scope>.stale-<YYYYMMDD>` is a retired archive, not an install: discovery, migration status and the
+runner list skip it (#1738), and nothing is stopped, removed or migrated for it. Do not "fix" a runner that fails to start by granting `NETWORK SERVICE` (or anything else) access through a
 profile — that is exactly the change this design exists to avoid (#1271 proposed it; #1272 replaced it).
 
 ### The trust boundary

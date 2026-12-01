@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { fakeMachine } from "./windows-runner.fixture.js";
-import { type ActionsRunnerDeps, type ActionsRunnerJob, actionsRunnerBusy, CAPABILITY_TOOLS, clearRunnerJobs, detectCapabilities, detectCapabilityLabels, macosTierLabels, readInstalledRunner, requestLocalActionsRecovery, routeActionsRunner, runnerAsset, runnerDir, runnerJob, startRunnerJob } from "./actions-runner.js";
+import { type ActionsRunnerDeps, type ActionsRunnerJob, actionsRunnerBusy, CAPABILITY_TOOLS, clearRunnerJobs, detectCapabilities, detectCapabilityLabels, macosTierLabels, installedRunners, readInstalledRunner, requestLocalActionsRecovery, routeActionsRunner, runnerAsset, runnerDir, runnerJob, startRunnerJob } from "./actions-runner.js";
 
 const TOKEN = "AABBCCDDEEFF00112233445566778899";
 const HOME = "/Users/pags";
@@ -419,5 +419,30 @@ describe("Windows readiness rides the capabilities report (#1272)", () => {
 		expect((win.body as { windows: { ready: boolean; reasons: Array<{ tool?: string }> } }).windows).toMatchObject({ ready: false, reasons: [{ tool: "aws" }] });
 		const mac = routeActionsRunner("/coding/actions-runner/capabilities", {}, () => fake());
 		expect((mac.body as { windows?: unknown }).windows).toBeUndefined();
+	});
+});
+
+describe("the runners this machine reports leave retired archives out (#1738)", () => {
+	it("a `.stale-<YYYYMMDD>` folder holding a .runner is not listed as installed, on the machine root or in the profile; a genuine one is", () => {
+		const home = mkdtempSync(join(tmpdir(), "pags-installed-"));
+		const programData = join(home, "ProgramData");
+		try {
+			const put = (base: string, folder: string) => {
+				const dir = join(base, folder);
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(join(dir, ".runner"), JSON.stringify({ agentName: "pink-laptop", gitHubUrl: ORG.url }));
+				return dir;
+			};
+			const profileBase = join(home, ".proagentstore", "actions-runner");
+			const machineBase = join(programData, "ProAgentStore", "actions-runner");
+			const genuine = put(machineBase, "proappstore-online");
+			put(profileBase, "proappstore-online.stale-20261105");
+			put(profileBase, "HeartFull-online.stale-20261105");
+			put(machineBase, "HeartFull-online.stale-20261105");
+			const near = put(profileBase, "o.stale-2026110"); // not the exact shape: still a runner
+			expect(installedRunners(home, programData).map((r) => r.dir).sort()).toEqual([genuine, near].sort());
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 	});
 });

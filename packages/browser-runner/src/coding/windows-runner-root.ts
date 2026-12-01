@@ -51,6 +51,14 @@ export interface RunnerRootLayout {
 }
 
 /** `%ProgramData%\ProAgentStore\actions-runner\<folder>` — `folder` is the scope slug from `runnerDir` (`org` or `owner--repo`). */
+/**
+ * A runner folder an operator retired by renaming it `<folder>.stale-<YYYYMMDD>` (#1738). It still holds the old `.runner`, but it is not
+ * an install: it is neither a service nor a registered runner, so migrating, relabelling or listing it as installed is
+ * wrong, and `sc stop` on it fails with 1060 (no such service). A live scope folder is `<org>` or `<owner>--<repo>`, and a GitHub
+ * org or user name cannot contain a dot, so this suffix can never be a real one. Matched on the EXACT shape only — not on any dotted name.
+ */
+export const isRetiredArchive = (folder: string): boolean => /\.stale-\d{8}$/i.test(folder);
+
 export function machineRoot(programData: string, folder: string): string {
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(folder)) throw new Error(`Not a runner folder name: ${folder}`);
 	return win32.join(programData, "ProAgentStore", "actions-runner", folder);

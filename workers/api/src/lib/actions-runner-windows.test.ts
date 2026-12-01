@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type RealSchemaD1, realSchemaD1, seedTenant } from "./d1-sqlite.js";
-import { type ProvisionDeps, startActionsRunner } from "./actions-runner-provision.js";
+import { actionsRunnerStatus, isRetiredArchiveDir, type ProvisionDeps, startActionsRunner } from "./actions-runner-provision.js";
 import type { RunnerConn } from "./runner-client.js";
 import type { Env } from "../types.js";
 
@@ -285,5 +285,54 @@ describe("migrating a profile-scoped install (#1272)", () => {
 		r.fetch = async () => Response.json({ runners: [{ id: 1, name: LABEL, status: "online", labels: [{ name: "pags", type: "custom" }, { name: LABEL, type: "custom" }, { name: "has-git", type: "custom" }] }] });
 		await install(r);
 		expect(r.relayed.some((x) => x.path.includes("/migration"))).toBe(false);
+	});
+});
+
+describe("a retired archive is not a live runner (#1738)", () => {
+	const PROFILE_BASE = "C:\\Users\\admin\\.proagentstore\\actions-runner";
+	const entry = (dir: string, extra: Record<string, unknown> = {}) => ({ dir, managed: true, name: LABEL, url: `https://github.com/${ORG}`, ...extra });
+	const archives = [
+		entry(`${PROFILE_BASE}\\proappstore-online.stale-20261105`, { legacy: true }),
+		entry(`${PROFILE_BASE}\\HeartFull-online.stale-20261105`, { legacy: true }),
+	];
+
+	it("a fresh install is not turned into a migration of an archive: nothing is stopped, removed or migrated, and the runner is installed", async () => {
+		const r = rig({ windows: WIN_READY, installed: archives });
+		await install(r);
+		expect(r.relayed.some((x) => x.path.endsWith("/migration/start"))).toBe(false);
+		expect(installBody(r).labels).toEqual(["pags", LABEL, "has-git"]);
+	});
+
+	it("an archive on the machine root is not 'already registered' either, so its labels are not refreshed and the install goes ahead", async () => {
+		const r = rig({ windows: WIN_READY, installed: [entry("C:\\ProgramData\\ProAgentStore\\actions-runner\\proappstore-online.stale-20261105")] });
+		await install(r);
+		expect(r.puts).toEqual([]);
+		expect(r.relayed.some((x) => x.path.endsWith("/reconcile"))).toBe(false);
+		expect(installBody(r)).toBeDefined();
+	});
+
+	it("a genuine legacy install beside an archive is still migrated — and it is the genuine one, not the archive, that is named", async () => {
+		const genuine = entry(`${PROFILE_BASE}\\proappstore-online`, { legacy: true });
+		const r = rig({ windows: WIN_READY, installed: [archives[0], genuine] });
+		await install(r);
+		expect((r.relayed.find((x) => x.path.endsWith("/migration/start"))?.body as { folder: string }).folder).toBe("proappstore-online");
+		expect(r.relayed.some((x) => x.path.endsWith("/install"))).toBe(false);
+	});
+
+	it("only the exact `.stale-<YYYYMMDD>` shape is retired: a near miss is still a runner", () => {
+		for (const dir of [`${PROFILE_BASE}\\proappstore-online.stale-20261105`, `${PROFILE_BASE}\\x.STALE-20261105\\`, "/home/u/.proagentstore/actions-runner/y.stale-19990101"]) {
+			expect(isRetiredArchiveDir(dir), dir).toBe(true);
+		}
+		for (const dir of [`${PROFILE_BASE}\\proappstore-online`, `${PROFILE_BASE}\\o.stale-2026110`, `${PROFILE_BASE}\\o.stale-202611055`, `${PROFILE_BASE}\\o.stale-2026110x`, `${PROFILE_BASE}\\o-stale-20261105`, `${PROFILE_BASE}\\stale-20261105`, `${PROFILE_BASE}\\owner--repo`, "", undefined, null]) {
+			expect(isRetiredArchiveDir(dir as string), String(dir)).toBe(false);
+		}
+	});
+
+	it("the status the owner reads does not list an archive as installed, and still lists a genuine runner", async () => {
+		const genuine = entry("C:\\ProgramData\\ProAgentStore\\actions-runner\\proappstore-online");
+		const r = rig({ windows: WIN_READY, installed: [...archives, genuine] });
+		r.fetch = async () => Response.json({ runners: [{ id: 91, name: LABEL, status: "online", busy: false, labels: [{ name: "pags", type: "custom" }] }] });
+		const out = await actionsRunnerStatus(env, { userId: "u1", instanceId: "inst-1" }, r);
+		expect(out.installed.map((i) => i.dir)).toEqual([genuine.dir]);
 	});
 });

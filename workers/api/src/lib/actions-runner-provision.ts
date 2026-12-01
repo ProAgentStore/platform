@@ -303,14 +303,15 @@ export async function startActionsRunner(
 		const sameScope = (r: { url: string | null }) => r.url?.replace(/\/$/, "").toLowerCase() === url.toLowerCase();
 		// A profile-scoped Windows install (#1272) is MIGRATED to the machine root — never relabelled in place, never repaired by
 		// granting the service access to the profile. The migrated runner registers under a staged name (`<label>-m`).
-		const legacy = status?.installed?.find((r) => r.legacy && r.name === label && sameScope(r));
+		const live = status?.installed?.filter((r) => !isRetiredArchiveDir(r.dir)); // a retired archive is not an install (#1738)
+		const legacy = live?.find((r) => r.legacy && r.name === label && sameScope(r));
 		if (legacy) return migrateLegacyRunner(env, { ...input, node, label, url, folder: (legacy.dir ?? "").split(/[\\/]/).pop() ?? "", availability: preflight?.availability, caps, preflight }, conn, { call: deps.call, sleep: deps.sleep, smoke: deps.smoke ? (name) => (deps.smoke as NonNullable<ProvisionDeps["smoke"]>)(input.scope, name) : undefined }, {
 			mintToken: async () => (await mintRunnerToken(input.scope, "registration", deps)).token,
 			scopeUrl: url,
 			findRunner: (name) => findGithubRunner(input.scope, name, deps),
 			relabel: (name, to, extra) => syncRunnerLabels(input.scope, name, to, deps, extra),
 		});
-		const present = status?.installed?.find((r) => (r.name === label || r.name === `${label}-m`) && sameScope(r));
+		const present = live?.find((r) => (r.name === label || r.name === `${label}-m`) && sameScope(r));
 		if (present?.name) {
 			const synced = await syncRunnerLabels(input.scope, present.name, labels, deps, [PAGS_RUNNER_LABEL, label, RUNNER_UNAVAILABLE_LABEL]);
 			// Registration already exists, but the local service may be absent or still a login-only LaunchAgent.
@@ -389,6 +390,14 @@ export type InstalledRunner = {
 	ciNote?: string;
 };
 
+/**
+ * A folder an operator retired as `<folder>.stale-<YYYYMMDD>` (#1738). The machine's CLI now leaves these out of its own list; this
+ * is the same rule on the platform side, for a machine still running a CLI that reports them. Such a folder is not an install — nothing to
+ * migrate, relabel or list — and acting on it ended a fresh install at `sc stop` 1060. Exact suffix only, mirroring `isRetiredArchive`
+ * in packages/browser-runner (this worker cannot import from it).
+ */
+export const isRetiredArchiveDir = (dir: string | undefined | null): boolean => /\.stale-\d{8}$/i.test((dir ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "");
+
 function validInstalledRunners(value: unknown): value is InstalledRunner[] {
 	return Array.isArray(value) && value.every((item: unknown) => {
 		if (!item || typeof item !== "object") return false;
@@ -425,7 +434,7 @@ export async function actionsRunnerStatus(
 			: `Local Actions service and recovery status could not be read: ${e instanceof Error ? e.message : "unknown relay error"}`, job: null, installed: [] };
 	}
 	const installed = await Promise.all(
-		r.installed.map(async (i): Promise<InstalledRunner> => {
+		r.installed.filter((i) => !isRetiredArchiveDir(i.dir)).map(async (i): Promise<InstalledRunner> => {
 			const versionSkew = typeof i.supervisor?.cliVersion === "string" && typeof i.supervisor.approvedCliVersion === "string" && i.supervisor.cliVersion !== i.supervisor.approvedCliVersion;
 			const localHealth = i.supervisor && typeof i.supervisor.updatedAt === "number"
 				? (Date.now() - i.supervisor.updatedAt <= 60_000 && i.supervisor.updatedAt <= Date.now() + 5_000 && !versionSkew ? "current" : "stale")

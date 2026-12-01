@@ -352,3 +352,43 @@ describe("the runner's migration routes", () => {
 		expect(MANIFEST).toBe(".pags-migration.json");
 	});
 });
+
+// ── Retired archives are not installs (#1738) ────────────────────────────────────────────────────
+//
+// Invariant: a folder an operator renamed `<scope>.stale-<YYYYMMDD>` keeps its old `.runner`, but it is not a service and not a registered
+// runner. Discovery used to take any folder with a `.runner` for a legacy install, so a fresh install for the same org was turned into a
+// migration of the archive and ended at `sc stop` 1060 (no such service).
+describe("retired archives are not legacy installs (#1738)", () => {
+	/** An archive as the Dell had it: the old runner's metadata, under the SAME name and org URL as the real one, with no service. */
+	const addArchive = (folder: string) => {
+		const dir = win32.join(PROFILE, ".proagentstore", "actions-runner", folder);
+		m.dirs.add(dir);
+		m.files.set(win32.join(dir, ".runner"), JSON.stringify({ agentName: "pink-laptop", gitHubUrl: "https://github.com/proappstore-online" }));
+		m.files.set(win32.join(dir, ".credentials"), "OLD");
+		return dir;
+	};
+
+	it("the exact retired folders are not listed, and the genuine legacy runner beside them still is", () => {
+		addArchive("proappstore-online.stale-20261105");
+		addArchive("HeartFull-online.stale-20261105");
+		expect(findLegacyInstalls(m).map((l) => l.folder)).toEqual(["proappstore-online"]);
+	});
+
+	it("with only archives there is nothing to migrate: status says migration is not needed and starting one is refused, nothing is stopped", async () => {
+		m.dirs.delete(legacy.dir);
+		for (const f of [...m.files.keys()]) if (f.startsWith(`${legacy.dir}\\`)) m.files.delete(f);
+		addArchive("proappstore-online.stale-20261105");
+		addArchive("HeartFull-online.stale-20261105");
+		const win = () => ({ root: m, migration: m, readiness: { platform: "win32" as const, userProfile: PROFILE, probe: () => null, whichPath: () => null } });
+		expect(findLegacyInstalls(m)).toEqual([]);
+		expect((await routeWindowsRunner("/coding/actions-runner/migration/status", {}, win))?.body).toMatchObject({ needed: false, legacy: [] });
+		const started = await routeWindowsRunner("/coding/actions-runner/migration/start", { folder: "proappstore-online.stale-20261105", url: "https://github.com/proappstore-online", token: TOKEN }, win);
+		expect(started?.status).toBe(400);
+		expect(m.calls.filter((c) => c.file === "sc.exe")).toEqual([]);
+	});
+
+	it("only the exact shape is retired: a near miss is still a runner to migrate", () => {
+		for (const folder of ["o.stale-2026110", "o.stale-202611055", "o.stale-2026110x", "o-stale-20261105", "stale-20261105"]) addArchive(folder);
+		expect(findLegacyInstalls(m).map((l) => l.folder).sort()).toEqual(["o-stale-20261105", "o.stale-2026110", "o.stale-202611055", "o.stale-2026110x", "proappstore-online", "stale-20261105"]);
+	});
+});

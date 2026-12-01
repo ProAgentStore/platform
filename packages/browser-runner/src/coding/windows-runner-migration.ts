@@ -25,7 +25,7 @@
  *     which this never handles.
  */
 import { win32 } from "node:path";
-import { ensureWindowsRunnerRoot, isWithin, NETWORK_SERVICE, validateServiceIdentity, type WindowsRootDeps } from "./windows-runner-root.js";
+import { ensureWindowsRunnerRoot, isRetiredArchive, isWithin, NETWORK_SERVICE, validateServiceIdentity, type WindowsRootDeps } from "./windows-runner-root.js";
 
 export type MigrationStage = "drain" | "stop" | "prepare" | "copy" | "register" | "awaiting_verification" | "ready_for_removal" | "rolled_back";
 
@@ -102,6 +102,7 @@ export function findLegacyInstalls(deps: Pick<MigrationDeps, "platform" | "home"
 	if (!deps.exists(base)) return [];
 	const out: LegacyInstall[] = [];
 	for (const folder of deps.listDirs(base)) {
+		if (isRetiredArchive(folder)) continue; // a retired archive is not an install to migrate (#1738)
 		const dir = win32.join(base, folder);
 		const raw = deps.readText(win32.join(dir, ".runner"));
 		if (raw === null) continue;

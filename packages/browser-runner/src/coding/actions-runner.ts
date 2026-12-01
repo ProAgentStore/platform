@@ -33,7 +33,7 @@ import { promisify } from "node:util";
 import { checkWindowsReadiness, type WindowsReadinessDeps } from "./windows-runner-readiness.js";
 import { macRunnerServiceRemoved } from "./actions-runner-mac-removal.js";
 import { liveWindowsDeps } from "./windows-runner-live.js";
-import { ensureWindowsRunnerRoot, machineRoot, NETWORK_SERVICE, type WindowsRootDeps } from "./windows-runner-root.js";
+import { ensureWindowsRunnerRoot, isRetiredArchive, machineRoot, NETWORK_SERVICE, type WindowsRootDeps } from "./windows-runner-root.js";
 
 const run = promisify(execFile);
 
@@ -515,7 +515,7 @@ export function liveRunnerDeps(): ActionsRunnerDeps {
 /** Every runner configured on this machine: the platform's own, and a hand install at ~/actions-runner. */
 export function installedRunners(home = homedir(), programData = process.platform === "win32" ? process.env.ProgramData : undefined): InstalledRunner[] {
 	const readText = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : null);
-	const scan = (base: string, legacy: boolean) => (existsSync(base) ? readdirSync(base).map((d) => readInstalledRunner(join(base, d), true, readText)).map((r) => (r && legacy ? { ...r, legacy: true } : r)) : []);
+	const scan = (base: string, legacy: boolean) => (existsSync(base) ? readdirSync(base).filter((d) => !isRetiredArchive(d)).map((d) => readInstalledRunner(join(base, d), true, readText)).map((r) => (r && legacy ? { ...r, legacy: true } : r)) : []);
 	// The machine root (#1272) and, on Windows, any profile-scoped install still waiting to be migrated (`legacy`).
 	const machine = programData ? scan(join(programData, "ProAgentStore", "actions-runner"), false) : [];
 	const profile = scan(join(home, ".proagentstore", "actions-runner"), process.platform === "win32");

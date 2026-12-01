@@ -8,6 +8,7 @@ import {
 	assertMachineRoot,
 	ensureWindowsRunnerRoot,
 	interpretProbeExit,
+	isRetiredArchive,
 	isWithin,
 	layoutFor,
 	machineRoot,
@@ -515,5 +516,12 @@ describe("reading the task's result (#1737)", () => {
 		const exit = await probe(NETWORK_SERVICE, `${ROOT}\\x.cmd`, "aaaa");
 		expect(exit).toBeNull();
 		expect(interpretProbeExit(exit).ok).toBe(false);
+	});
+});
+
+describe("isRetiredArchive (#1738)", () => {
+	it("is true only for `<folder>.stale-<8 digits>`, in any case", () => {
+		for (const f of ["proappstore-online.stale-20261105", "HeartFull-online.stale-20261105", "x.STALE-19990101", "owner--repo.stale-20260101"]) expect(isRetiredArchive(f), f).toBe(true);
+		for (const f of ["proappstore-online", "owner--repo", "o.stale-2026110", "o.stale-202611055", "o.stale-2026110x", "o-stale-20261105", "stale-20261105", "o.stale-20261105.bak", ""]) expect(isRetiredArchive(f), f).toBe(false);
 	});
 });
