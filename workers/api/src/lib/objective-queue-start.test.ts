@@ -122,10 +122,10 @@ describe("a successful start", () => {
 		expect(start.mock.calls[0][0].maxIterations).toBe(5);
 	});
 
-	it("an entry that named no iteration count gets the same default a plain coding_loop_start gets", async () => {
+	it("an entry that named no iteration count gets the coding default of 30 (#1731)", async () => {
 		dequeueNext.mockResolvedValue(entry({ maxIterations: null }));
 		await tryDequeueAndStart(env, "i1", "r1", "owner-1");
-		expect(start.mock.calls[0][0].maxIterations).toBe(10);
+		expect(start.mock.calls[0][0].maxIterations).toBe(30);
 	});
 
 	it("runs as the ENTRY's owner, not as whoever's run happened to finish", async () => {

@@ -166,7 +166,7 @@ const FIRST_PARTY_TOOLS: ToolDef[] = [
 			type: "object",
 			properties: {
 				objective: { type: "string", description: "The outcome you want, in plain language." },
-				maxIterations: { type: "number", description: "Optional cap on how many steps it may take (default 10)." },
+				maxIterations: { type: "number", description: "Optional cap on how many steps it may take (default 30)." },
 			},
 			required: ["objective"],
 		},

@@ -186,3 +186,29 @@ export function clampIterations(requested: number, config: LoopLimitsConfig, acc
 	if (!Number.isFinite(requested)) return effectiveFloor;
 	return Math.max(effectiveFloor, Math.min(effectiveCeiling, Math.floor(requested)));
 }
+
+/**
+ * What a coding instance runs when nothing names an iteration count (#1731). A default — not a floor
+ * or a ceiling: an explicit per-run value, stored instance bounds and the account ceiling all still win.
+ * Chat loops keep `sanitizeMaxIterations`' own fallback of 10; this is for coding starts only.
+ */
+export const DEFAULT_CODING_ITERATIONS = 30;
+
+/**
+ * The ONE place a coding start's iteration cap is decided. An explicit finite number goes through
+ * `clampIterations` exactly as before; an unspecified one becomes `DEFAULT_CODING_ITERATIONS` and is then
+ * bounded the same way, so a smaller instance max or account ceiling narrows it and a stored floor lifts it.
+ */
+export function resolveCodingIterations(input: { requested?: unknown; limits: LoopLimitsConfig; ceiling: number }): number {
+	const explicit = typeof input.requested === "number" && Number.isFinite(input.requested);
+	return clampIterations(explicit ? (input.requested as number) : DEFAULT_CODING_ITERATIONS, input.limits, input.ceiling);
+}
+
+/**
+ * What GET/PUT `/loop-limits` report so an operator can check a coding instance's default without starting
+ * anything: the platform default, and what a start naming no count would actually run under these bounds
+ * and this account ceiling.
+ */
+export function codingDefaultView(limits: LoopLimitsConfig, ceiling: number): { effectiveDefault: number; resolvedDefault: number } {
+	return { effectiveDefault: DEFAULT_CODING_ITERATIONS, resolvedDefault: resolveCodingIterations({ limits, ceiling }) };
+}

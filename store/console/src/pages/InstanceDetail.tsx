@@ -189,7 +189,7 @@ function InstancePage() {
 	const [loopOn, setLoopOn] = useState(false);
 	const [loopObjective, setLoopObjective] = useState("");
 	const [loopIteration, setLoopIteration] = useState(0);
-	const [loopMax, setLoopMax] = useState(10);
+	const [loopMax, setLoopMax] = useState(30);
 	const [loopPaused, setLoopPaused] = useState(false);
 	// #158: the loop now runs on the SERVER (AgentLoopWorkflow). This is the run we are watching,
 	// not a loop we are driving — closing this tab no longer kills the objective.

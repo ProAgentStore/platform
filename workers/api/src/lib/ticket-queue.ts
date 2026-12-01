@@ -31,7 +31,6 @@
  */
 import { capabilitiesForInstance } from "./agent-capabilities.js";
 import { clipMarked } from "./clip-marked.js";
-import { sanitizeMaxIterations } from "./agent-loop.js";
 import { codingRunRefusal } from "./billing.js";
 import { buildInstanceBoard } from "./board.js";
 import type { BuildRun } from "./build-history.js";
@@ -42,7 +41,7 @@ import { listHostedBuilds, type HostedRepoRef } from "./hosted-repo.js";
 import { describeStartFailure } from "./github-actions.js";
 import { readInstanceConfigPair } from "./instance-config.js";
 import { type LoopStartInput, type LoopStartResult, loopDriverFor, startRefusalIsWaitable } from "./loop-drivers.js";
-import { DEFAULT_MAX_OBJECTIVE_CHARS, clampIterations } from "./loop-limits.js";
+import { DEFAULT_MAX_OBJECTIVE_CHARS, resolveCodingIterations } from "./loop-limits.js";
 import { readLoopLimits } from "./loop-limits-store.js";
 import { ensureTicketBudget } from "./ticket-budget.js";
 import { appendTicketProgress, dollars } from "./ticket-progress.js";
@@ -274,7 +273,7 @@ export async function pickupNextTicket(env: Env, instanceId: string, userId: str
 		try {
 			const ceilings = await resolveAccountCeilings(env, userId);
 			const limits = await readLoopLimits(env, instanceId, userId).catch(() => ({}));
-			maxIterations = clampIterations(sanitizeMaxIterations(undefined, ceilings.loopMaxIterations), limits, ceilings.loopMaxIterations);
+			maxIterations = resolveCodingIterations({ limits, ceiling: ceilings.loopMaxIterations });
 			const pool = await ensureTicketBudget(env, instanceId, userId, next.id);
 			if (pool.status !== "open") throw new Error("this ticket's budget is exhausted — raise it to resume");
 			budgetId = pool.id;

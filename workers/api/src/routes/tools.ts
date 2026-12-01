@@ -67,7 +67,7 @@ import { registerLoopContinueRoutes } from "./loop-continue-routes.js";
 import { readLoopPresets, writeLoopPresets } from "../lib/loop-presets-store.js";
 import { capabilitiesForInstance } from "../lib/agent-capabilities.js";
 import { sanitizeMaxIterations } from "../lib/agent-loop.js";
-import { clampIterations, effectiveMaxObjectiveChars, MAX_CONFIGURABLE_ITERATIONS, objectiveCapView, objectiveTooLong } from "../lib/loop-limits.js";
+import { clampIterations, codingDefaultView, DEFAULT_CODING_ITERATIONS, effectiveMaxObjectiveChars, MAX_CONFIGURABLE_ITERATIONS, objectiveCapView, objectiveTooLong, resolveCodingIterations } from "../lib/loop-limits.js";
 import { readLoopLimits, writeLoopLimits } from "../lib/loop-limits-store.js";
 import { fallbackModelProblem, providerRetryView } from "../lib/provider-retry.js";
 import { listQuestionDecisions, parseQuestionsPolicy } from "../lib/question-policy.js";
@@ -1304,18 +1304,18 @@ toolRoutes.post("/:id/loop", async (c) => {
 	const issue = typeof body.issue === "number" ? body.issue : undefined;
 
 	// Match the driver clamp so the returned iteration limit equals the limit actually run (#477, #820).
+	// A coding agent with no count named gets the platform default of 30 (#1731); the chat driver keeps its 10.
 	const ceilings = await resolveAccountCeilings(c.env, session.uid);
-	const maxIterations = clampIterations(
-		sanitizeMaxIterations(body.maxIterations, ceilings.loopMaxIterations),
-		loopLimits,
-		ceilings.loopMaxIterations,
-	);
 	// ONE Loop, in the ONE chat — but what it DRIVES is whatever the agent declares (#210).
 	// Hardcoding AGENT_LOOP here meant a Repo Coder's Loop looped a chat with no write tools:
 	// it could read its repo in a circle and never touch the engine. The supervisor path already
 	// dispatched correctly; the owner's own button did not.
 	const caps = await capabilitiesForInstance(c.env, instanceId, session.uid).catch(() => null);
 	const driver = loopDriverFor(caps);
+	const maxIterations =
+		driver.id === "coding"
+			? resolveCodingIterations({ requested: body.maxIterations, limits: loopLimits, ceiling: ceilings.loopMaxIterations })
+			: clampIterations(sanitizeMaxIterations(body.maxIterations, ceilings.loopMaxIterations), loopLimits, ceilings.loopMaxIterations);
 	// Only a coding run has a checkout to repair; a chat driver given the flag would loop its chat
 	// on a brief about git, which is a run that can only fail.
 	if (repairCheckout && driver.id !== "coding") return c.json({ error: "repairCheckout needs a coding agent — this agent's runs drive its chat, and there is no checkout to repair", startState: "not_started" }, 400);
@@ -1431,7 +1431,7 @@ toolRoutes.post("/:id/loop", async (c) => {
 	const clientClaimed = clientClaimFrom(c.req.header("X-PAGS-Client"));
 	const tracked = () => trackStartOutcome(c.env, { userId: session.uid, instanceId, requestId: body.requestId ?? null, clientClaimed }, start);
 	return body.requestId
-		? dispatchLoopStartReceipt(c.env, session.uid, instanceId, body.requestId, { objective, maxIterations: body.maxIterations ?? 10, repoId: repoId ?? null, requireRepoChoice, queueIfBusy: body.queueIfBusy === true, repairCheckout, issue: issue ?? null, force: body.force === true, forceReason: body.forceReason ?? null, budget: body.budget ?? null, ...(questions ? { questions } : {}) }, tracked, (operation) => c.executionCtx.waitUntil(operation), clientClaimed)
+		? dispatchLoopStartReceipt(c.env, session.uid, instanceId, body.requestId, { objective, maxIterations: body.maxIterations ?? (driver.id === "coding" ? DEFAULT_CODING_ITERATIONS : 10), repoId: repoId ?? null, requireRepoChoice, queueIfBusy: body.queueIfBusy === true, repairCheckout, issue: issue ?? null, force: body.force === true, forceReason: body.forceReason ?? null, budget: body.budget ?? null, ...(questions ? { questions } : {}) }, tracked, (operation) => c.executionCtx.waitUntil(operation), clientClaimed)
 		: tracked();
 });
 
@@ -1472,7 +1472,7 @@ toolRoutes.get("/:id/loop-limits", async (c) => {
 		readLoopLimits(c.env, instanceId, session.uid),
 		resolveAccountCeilings(c.env, session.uid),
 	]);
-	return c.json({ limits, accountCeiling: ceilings.loopMaxIterations, maxConfigurable: MAX_CONFIGURABLE_ITERATIONS, ...objectiveCapView(limits), effectiveQuestions: limits.questions ?? "ask", ...providerRetryView(limits) });
+	return c.json({ limits, accountCeiling: ceilings.loopMaxIterations, maxConfigurable: MAX_CONFIGURABLE_ITERATIONS, ...objectiveCapView(limits), ...codingDefaultView(limits, ceilings.loopMaxIterations), effectiveQuestions: limits.questions ?? "ask", ...providerRetryView(limits) });
 });
 
 toolRoutes.put("/:id/loop-limits", async (c) => {
@@ -1497,7 +1497,7 @@ toolRoutes.put("/:id/loop-limits", async (c) => {
 	const saved = await writeLoopLimits(c.env, instanceId, session.uid, body);
 	if (!saved) throw new HttpError(404, "instance not found");
 	const ceilings = await resolveAccountCeilings(c.env, session.uid);
-	return c.json({ limits: saved, accountCeiling: ceilings.loopMaxIterations, maxConfigurable: MAX_CONFIGURABLE_ITERATIONS, ...objectiveCapView(saved), effectiveQuestions: saved.questions ?? "ask", ...providerRetryView(saved) });
+	return c.json({ limits: saved, accountCeiling: ceilings.loopMaxIterations, maxConfigurable: MAX_CONFIGURABLE_ITERATIONS, ...objectiveCapView(saved), ...codingDefaultView(saved, ceilings.loopMaxIterations), effectiveQuestions: saved.questions ?? "ask", ...providerRetryView(saved) });
 });
 
 toolRoutes.put("/:id/loop-presets", async (c) => {

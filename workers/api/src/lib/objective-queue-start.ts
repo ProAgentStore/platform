@@ -20,8 +20,7 @@
 // a different hat.
 
 import { capabilitiesForInstance } from "./agent-capabilities.js";
-import { sanitizeMaxIterations } from "./agent-loop.js";
-import { clampIterations } from "./loop-limits.js";
+import { resolveCodingIterations } from "./loop-limits.js";
 import { readLoopLimits } from "./loop-limits-store.js";
 import { openBudget, resolveAccountCeilings } from "./delegation-budget-store.js";
 import { deepLinkFor } from "./console-links.js";
@@ -93,7 +92,7 @@ export async function tryDequeueAndStart(env: Env, instanceId: string, repoId: s
 
 		// Same clamp as `POST /loop`: the account ceiling is resolved at START time, so an entry that
 		// sat in the queue across a limits change is bounded by the limit in force when it runs.
-		// A null `maxIterations` lands on `sanitizeMaxIterations`'s own default, which is exactly what
+		// A null `maxIterations` lands on the coding default (30, #1731), which is exactly what
 		// a `coding_loop_start` that named no number gets.
 		let budgetId: string;
 		let maxIterations: number;
@@ -103,11 +102,7 @@ export async function tryDequeueAndStart(env: Env, instanceId: string, repoId: s
 			// reason: an entry that was parked before a floor was configured runs under the floor
 			// in force when it actually starts, not the one that applied when it was queued.
 			const limits = await readLoopLimits(env, instanceId, owner).catch(() => ({}));
-			maxIterations = clampIterations(
-				sanitizeMaxIterations(entry.maxIterations ?? undefined, ceilings.loopMaxIterations),
-				limits,
-				ceilings.loopMaxIterations,
-			);
+			maxIterations = resolveCodingIterations({ requested: entry.maxIterations ?? undefined, limits, ceiling: ceilings.loopMaxIterations });
 			const budget = await openBudget(env, owner, instanceId);
 			budgetId = budget.id;
 		} catch (e) {

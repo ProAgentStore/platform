@@ -233,7 +233,7 @@ export function registerCodingTools(server: McpServer, ctx: InstanceToolsCtx): v
 				.max(MAX_CONFIGURABLE_OBJECTIVE_CHARS)
 				.optional()
 				.describe(`What the agent should accomplish. Required unless repair_checkout is set — a repair run's objective is written by the platform, and anything you pass here rides along as a note. ${OBJECTIVE_CAP_NOTE}`),
-			max_iterations: z.coerce.number().int().min(1).max(50).optional().describe("Maximum loop iterations (default 10). The server clamps this to your account's loop ceiling."),
+			max_iterations: z.coerce.number().int().min(1).max(50).optional().describe("Maximum loop iterations (default 30 for coding agents). The server clamps this to your account's loop ceiling."),
 			repo_id: z.string().optional().describe("Which of the instance's repos the run works on — an id from coding_repos_list. Optional when the instance has exactly one repo; REQUIRED when it has more than one (omitted, the call is refused with the list of registered repo_ids). A repo_id that is not on this instance is refused, never replaced by another repo. The per-repo run lock and queue_if_busy apply to THIS repo."),
 			request_id: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).optional().describe("Stable idempotency key for this start. Reuse it with the same arguments after a lost response; coding_loop_status lists the durable start receipt. A new objective needs a new key."),
 			queue_if_busy: z.boolean().optional().describe("When the repo is already being worked on, QUEUE this objective instead of failing. Answers `{queued:true, entry}` instead of a run id, and the platform starts it automatically the moment the active run reaches a terminal state — done, failed or max iterations. Queued at the end by default (queue_position `next` puts it first); the queue is per repo and in board order — read it with coding_loop_queue, reorder with coding_loop_queue_reorder, withdraw with coding_loop_queue_cancel. Only the BUSY refusal queues: an agent with no repository, no runner, or an unusable checkout still fails immediately, because waiting fixes none of those. Off by default — without it, a busy instance is still an error."),
@@ -251,7 +251,8 @@ export function registerCodingTools(server: McpServer, ctx: InstanceToolsCtx): v
 			if (!sessionToken) return authRequired();
 			// A re-issue with its arguments stripped is a lost result being collected, not a new start (#1071).
 			if (!instance_id?.trim()) return jsonText(STRIPPED_START);
-			const maxIter = max_iterations ?? 10;
+			const maxIter = max_iterations; // undefined = the server picks the coding default (#1731)
+			const maxIterText = maxIter === undefined ? "the default number of" : String(maxIter);
 			const repoId = (repo_id ?? "").trim() || undefined;
 			const repair = repair_checkout === true;
 			// A request_id with nothing to start is a POLL of that start (#1071) — never "objective is required,
@@ -280,8 +281,8 @@ export function registerCodingTools(server: McpServer, ctx: InstanceToolsCtx): v
 					endpoint: `/v1/instances/${instance_id}/loop`,
 					method: "POST",
 					effect: repair
-						? `${instance_id} would run a REPAIR run: bring its checkout onto its branch and in sync with upstream without discarding anything, for up to ${maxIter} steps, and do no other work.`
-						: `${instance_id} would work on this objective by itself, for up to ${maxIter} steps, and keep going after this call returns.${queue_if_busy ? ` If the repo is busy it would be QUEUED instead${queue_position === "next" ? ", at the top, ahead of every queued entry," : ""} and started when the active run ends.` : ""}`,
+						? `${instance_id} would run a REPAIR run: bring its checkout onto its branch and in sync with upstream without discarding anything, for up to ${maxIterText} steps, and do no other work.`
+						: `${instance_id} would work on this objective by itself, for up to ${maxIterText} steps, and keep going after this call returns.${queue_if_busy ? ` If the repo is busy it would be QUEUED instead${queue_position === "next" ? ", at the top, ahead of every queued entry," : ""} and started when the active run ends.` : ""}`,
 					objective: objective ?? null,
 					objectiveBytes: new TextEncoder().encode(objective ?? "").length,
 					repoId: repoId ?? null,
@@ -318,7 +319,7 @@ export function registerCodingTools(server: McpServer, ctx: InstanceToolsCtx): v
 			await audit(safetyFor(token), {
 				tool: "coding_loop_start",
 				action: queued ? "queued" : "completed",
-				input: { instance_id: id, repoId: repoId ?? null, objectiveBytes: new TextEncoder().encode(objective ?? "").length, maxIterations: maxIter, queueIfBusy: queue_if_busy === true, repairCheckout: repair, ...(questions ? { questions } : {}) },
+				input: { instance_id: id, repoId: repoId ?? null, objectiveBytes: new TextEncoder().encode(objective ?? "").length, maxIterations: maxIter ?? null, queueIfBusy: queue_if_busy === true, repairCheckout: repair, ...(questions ? { questions } : {}) },
 				result: queued
 					? { queueEntryId: (data as { entry?: { id?: string } }).entry?.id ?? null }
 					: { runId: (data as { runId?: string }).runId ?? null, budgetId: (data as { budgetId?: string }).budgetId ?? null },

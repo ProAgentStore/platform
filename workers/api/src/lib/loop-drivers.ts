@@ -23,7 +23,7 @@ import { createLoopRun, finishLoopRun } from "./agent-loop-store.js";
 import { linkRunToIssue } from "./issue-tickets.js";
 import { MAX_ITERATIONS_CAP, sanitizeMaxIterations } from "./agent-loop.js";
 import { resolveAccountCeilings } from "./delegation-budget-store.js";
-import { clampIterations, hasLoopLimits, PILOT_DEFAULT_MAX_STEPS, type LoopLimitsConfig } from "./loop-limits.js";
+import { clampIterations, hasLoopLimits, PILOT_DEFAULT_MAX_STEPS, resolveCodingIterations, type LoopLimitsConfig } from "./loop-limits.js";
 import { readLoopLimits } from "./loop-limits-store.js";
 import { delegationTaskRecord } from "./delegation.js";
 import { claimSessionDriver, endSession, listRepos, releaseSessionDriver } from "./coding-store.js";
@@ -62,7 +62,7 @@ import { effectiveQuestionsPolicy, type QuestionsPolicy } from "./question-polic
  * number that will run; both clamps are the same function over the same inputs, so the second is
  * idempotent rather than a second opinion.
  */
-async function boundedIterations(input: LoopStartInput): Promise<{
+async function boundedIterations(input: LoopStartInput, coding = false): Promise<{
 	maxIterations: number;
 	limits: LoopLimitsConfig;
 	ceiling: number;
@@ -75,7 +75,7 @@ async function boundedIterations(input: LoopStartInput): Promise<{
 	return {
 		limits,
 		ceiling,
-		maxIterations: clampIterations(sanitizeMaxIterations(input.maxIterations, ceiling), limits, ceiling),
+		maxIterations: coding ? resolveCodingIterations({ requested: input.maxIterations, limits, ceiling }) : clampIterations(sanitizeMaxIterations(input.maxIterations, ceiling), limits, ceiling),
 	};
 }
 
@@ -499,7 +499,7 @@ const codingDriver: LoopDriver = {
 		// and each turn then spent its time failing a 401 before the Pilot gave up.
 		const ensured = await ensureActiveSession(env, instanceId, userId, repo, { preflightEngine: true });
 		if (!ensured.ok && ensured.engine?.state === "signed-out") {
-			const { maxIterations } = await boundedIterations(input);
+			const { maxIterations } = await boundedIterations(input, true);
 			const message = ensured.startError ?? `The coding engine is not signed in on the machine that runs ${repo.name}.`;
 			const runId = await recordEngineAuthRefusal(env, {
 				instanceId,
@@ -563,7 +563,7 @@ const codingDriver: LoopDriver = {
 		}
 
 		const runId = crypto.randomUUID();
-		const { maxIterations, limits, ceiling } = await boundedIterations(input);
+		const { maxIterations, limits, ceiling } = await boundedIterations(input, true);
 		// NOT best-effort — this is the invariant at the top of this file: EVERY driver opens an
 		// `agent_loop_runs` row, because that row is what `check_delegation`, `subordinate_status`
 		// and the console's `/loop/:runId` poll read. Swallowed, the Pilot workflow still started

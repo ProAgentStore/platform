@@ -974,6 +974,15 @@ describe("coding loop tools drive the server's durable, budgeted run (#502)", ()
 		expect(JSON.parse(started?.body ?? "{}")).toMatchObject({ repoId: "repo_template", requireRepoChoice: true, queueIfBusy: true });
 	});
 
+	it("sends no maxIterations when the caller names none, so the server applies the coding default (#1731)", async () => {
+		const h = setup();
+		withInstance(h);
+		h.fetchStub.respond((u, m) => u.endsWith("/i1/loop") && m === "POST", { status: 201, body: { runId: "run-3", driver: "coding", budgetId: "bud-3", maxIterations: 30, status: "running" } });
+		await h.tools.get("coding_loop_start")!.handler({ instance_id: "coder", objective: "fix it" });
+		const sent = JSON.parse(h.fetchStub.calls.find((c) => c.url.endsWith("/i1/loop") && c.method === "POST")?.body ?? "{}");
+		expect(sent).not.toHaveProperty("maxIterations");
+	});
+
 	it("relays the API's refusal of a repo_id that is not on the instance, unchanged (#877)", async () => {
 		const h = setup();
 		withInstance(h);

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { MAX_ITERATIONS_CAP, sanitizeMaxIterations } from "./agent-loop.js";
 import {
 	clampIterations,
+	codingDefaultView,
+	DEFAULT_CODING_ITERATIONS,
 	DEFAULT_MAX_OBJECTIVE_CHARS,
 	effectiveMaxObjectiveChars,
 	hasLoopLimits,
@@ -11,6 +13,7 @@ import {
 	MIN_CONFIGURABLE_OBJECTIVE_CHARS,
 	objectiveTooLong,
 	PILOT_DEFAULT_MAX_STEPS,
+	resolveCodingIterations,
 	sanitizeLoopLimitsConfig,
 } from "./loop-limits.js";
 
@@ -271,5 +274,42 @@ describe("providerRetry in the instance's limits (#1391)", () => {
 
 	it("speaking only about the retry policy leaves the iteration bounds alone", () => {
 		expect(mergeLoopLimits({ minIterations: 5, maxIterations: 20 }, { providerRetry: { attempts: 2 } })).toEqual({ minIterations: 5, maxIterations: 20, providerRetry: { attempts: 2 } });
+	});
+});
+
+describe("coding default iterations (#1731)", () => {
+	it("is 30, and a coding start naming nothing gets it", () => {
+		expect(DEFAULT_CODING_ITERATIONS).toBe(30);
+		expect(resolveCodingIterations({ limits: {}, ceiling: MAX_ITERATIONS_CAP })).toBe(30);
+		expect(resolveCodingIterations({ requested: "lots", limits: {}, ceiling: MAX_ITERATIONS_CAP })).toBe(30);
+	});
+
+	it("never exceeds the account ceiling", () => {
+		expect(resolveCodingIterations({ limits: {}, ceiling: 20 })).toBe(20);
+	});
+
+	it("keeps an explicit value, clamped as before", () => {
+		expect(resolveCodingIterations({ requested: 15, limits: {}, ceiling: 50 })).toBe(15);
+		expect(resolveCodingIterations({ requested: 100, limits: {}, ceiling: 50 })).toBe(50);
+		expect(resolveCodingIterations({ requested: 3, limits: { minIterations: 8 }, ceiling: 50 })).toBe(8);
+	});
+
+	it("a smaller custom instance max bounds the default; a higher one does not raise it", () => {
+		expect(resolveCodingIterations({ limits: { maxIterations: 12 }, ceiling: 50 })).toBe(12);
+		expect(resolveCodingIterations({ limits: { maxIterations: 45 }, ceiling: 50 })).toBe(30);
+	});
+
+	it("a stored floor above the default lifts it, still under the ceiling", () => {
+		expect(resolveCodingIterations({ limits: { minIterations: 40 }, ceiling: 50 })).toBe(40);
+		expect(resolveCodingIterations({ limits: { minIterations: 40 }, ceiling: 20 })).toBe(20);
+	});
+
+	it("leaves the chat sanitizer's fallback of 10 alone", () => {
+		expect(sanitizeMaxIterations(undefined)).toBe(10);
+	});
+
+	it("reports the default and what a bare start resolves to", () => {
+		expect(codingDefaultView({}, 50)).toEqual({ effectiveDefault: 30, resolvedDefault: 30 });
+		expect(codingDefaultView({ maxIterations: 12 }, 50)).toEqual({ effectiveDefault: 30, resolvedDefault: 12 });
 	});
 });
