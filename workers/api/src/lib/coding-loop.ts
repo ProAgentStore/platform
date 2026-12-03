@@ -39,7 +39,7 @@ export interface CodingResult {
 	/** On `waiting`: the reset instant the Engine named, unvalidated — the planner decides what it is worth. */
 	waitUntil?: string;
 	/** On `waiting_job` (#1736): the background job the run is parked on. */
-	waitJob?: { jobId: string; why: string };
+	waitJob?: { jobId: string; why: string; checkInSeconds?: number };
 	/** On `waiting` read from the CLI's own words (#1344): when the limit lifts, placed in time by the planner. */
 	resetHint?: ResetHint;
 	/** On `waiting` (#1344): `transient` parks on a short ladder of its own, never the usage-limit budget. */

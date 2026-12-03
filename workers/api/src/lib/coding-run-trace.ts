@@ -61,6 +61,14 @@ export type CodingRunEvent =
 	/** What was decided about a failed turn and WHY — resend, park, end, or a strike because no rule matched / the runner sent no output (#1391). */
 	| "coding.run.provider_retry_decision"
 	/** A transient provider failure parked the run for a backoff: attempt n of m, the wait, the next attempt's time (#1391). */
+	/** The run parked on a background job it started: which job, the check-in time (and whether the engine reported it), and whether it had already finished (#1736). */
+	| "coding.run.job_park_entered"
+	/** The park ended: what woke it — the completion event, a check-in that found the recorded result, a bound, or a cancel (#1736). */
+	| "coding.run.job_park_woke"
+	/** A recorded job result was handed to the run, once; or had already been handed over (#1736). */
+	| "coding.run.job_result_delivered"
+	/** A job's result was recorded and what the signal did — not its text (#1736). */
+	| "coding.run.job_result_recorded"
 	| "coding.run.provider_retry_scheduled"
 	/** The backoff elapsed and the run resumed to resend (#1391). */
 	| "coding.run.provider_retry_attempt"

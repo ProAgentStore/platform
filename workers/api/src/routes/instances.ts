@@ -52,6 +52,7 @@ import { registerTranslationRoutes } from "./instances-translation.js";
 import { registerFileUploadRoutes } from "./instances-files.js";
 import { registerConnectorBindingRoutes } from "./instances-terminal.js";
 import { registerTerminalHistoryRoutes } from "./instances-terminal-history.js";
+import { registerJobEventRoutes } from "./instances-job-events.js";
 import { lastTerminalTargetOf, rememberTerminalTarget } from "../lib/terminal-record.js";
 import { registerDeployStatusRoutes } from "./instances-deploy.js";
 import { registerIdentityResyncRoutes } from "./instances-identity.js";
@@ -808,6 +809,7 @@ instanceRoutes.put("/:instanceId/terminal-session", async (c) => {
 	return c.json({ activeTerminalTarget: target || null });
 });
 registerTerminalHistoryRoutes(instanceRoutes); // GET/DELETE /terminal-history — the record above survives the session (#878)
+registerJobEventRoutes(instanceRoutes); // POST /runtime/job-event — a runner reports a background job ended (#1736)
 
 /** Heartbeat from user/CLI after checking the browser runtime is online. */
 instanceRoutes.post("/:instanceId/runtime/heartbeat", async (c) => {

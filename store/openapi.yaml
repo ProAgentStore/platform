@@ -4481,6 +4481,67 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /v1/instances/{instanceId}/runtime/job-event:
+    post:
+      summary: Report that a background job in a coding session has ended
+      description: |
+        Sent by a runner (#1736) when a background job in one of its coding sessions ends. Same authentication as the runtime heartbeat. No run id is
+        accepted: the result is recorded against the run that is RUNNING on `sessionId` for this instance and user, and it is recorded FIRST — a run
+        parked on that job is signalled second, and a run that has not parked yet finds the result when it does. The first terminal result for a job
+        wins; a duplicate, a contradicting later report, a report for a session with no running run, or one for an unrelated job records nothing and wakes
+        nothing (`recorded: false` with the reason — an answer, not an error). The recorded result is handed to the run once.
+      operationId: reportInstanceJobEvent
+      tags: [Instances]
+      parameters:
+        - name: instanceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, jobId, outcome]
+              properties:
+                sessionId: { type: string, description: "The coding session the job ran in." }
+                jobId: { type: string, maxLength: 80, description: "The job's name, as the run named it when it parked on it." }
+                outcome: { type: string, enum: [succeeded, failed, cancelled, unknown], description: "How it ended. `unknown` is never read as success." }
+                exitCode: { type: integer, nullable: true, description: "Its exit code, when it had one." }
+                summary: { type: string, maxLength: 500, description: "A short result the model is told (cut to 500 characters). Not a log." }
+      responses:
+        "200":
+          description: What was done
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [recorded, signal]
+                    properties:
+                      recorded: { type: boolean, enum: [true] }
+                      signal: { type: string, enum: [woken, not_parked, gone, failed], description: "What the signal to the parked run did. `not_parked` is normal: the run reads the result when it parks." }
+                  - type: object
+                    required: [recorded, reason]
+                    properties:
+                      recorded: { type: boolean, enum: [false] }
+                      reason: { type: string }
+        "400":
+          description: The body could not be used
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Instance or runtime not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/instances/{instanceId}/runtime/status:
     get:
       summary: Probe ProAgentStore browser runtime status

@@ -186,7 +186,7 @@ export interface CodingDecision {
 	 */
 	waitUntil?: { at?: string; why: string };
 	/** The brain parked the run on a background job it started in this session (#1736): no model turns until it finishes. */
-	waitJob?: { jobId: string; why: string };
+	waitJob?: { jobId: string; why: string; checkInSeconds?: number };
 	usage?: { input: number; output: number };
 	/**
 	 * The provider stopped this decision at its output cap (#504).

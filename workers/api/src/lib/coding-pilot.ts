@@ -146,6 +146,7 @@ export const CODING_TOOLS = [
 			properties: {
 				jobId: { type: "string", description: "A short name for the job, e.g. the command or log file you started it with. It is how the platform recognises its completion." },
 				why: { type: "string", description: "What the job is and what you will do when it ends." },
+				checkInSeconds: { type: "number", description: "ONLY if the CLI itself reported a monitor interval or next-check time (for example \"checking every 90s\"): that number of seconds. It is a hint for when the platform looks at the job, never when it will finish. Omit it otherwise." },
 			},
 			required: ["jobId", "why"],
 		},
@@ -226,7 +227,7 @@ export function systemPromptBlocks(goal: CodingGoal): SystemPromptBlock[] {
 		// they had. The rule that matters is which of the two a usage window is, and why.
 		"- If the CLI reports ITS OWN usage or rate limit (a subscription window that resets), call wait_for_reset — NOT request_human. A human cannot resolve a usage window by taking over the session; the platform will sleep until it resets and resume you at the same step. Convert the reset time the terminal states into an absolute instant WITH an offset, using the current time given to you below; if the terminal states no reset time, omit it rather than guessing.",
 		// #1736. The loop's own spend of turns on "still running" is what this replaces.
-		"- If a background job YOU started in this session (tests, a build, an install) is still running and nothing else needs doing, call wait_for_job with its id — do NOT send further messages that only ask the coder to wait. The platform suspends your turns, keeps the session and checkout as they are, and resumes you once when the job ends. Use it only for a job you started here, never for a person or the CLI's usage limit.",
+		"- If a background job YOU started in this session (tests, a build, an install) is still running and nothing else needs doing, call wait_for_job with its id — do NOT send further messages that only ask the coder to wait. The platform suspends your turns, keeps the session and checkout as they are, and resumes you once with the job's recorded result when it ends — or checks on it at a bounded interval. If the CLI itself reported a monitor interval or next-check time, pass it as checkInSeconds; it is only a hint for when to look, never a finish time. Use it only for a job you started here, never for a person or the CLI's usage limit.",
 		"",
 		// WHO IS WHO (#505). The runner writes your instruction to the CLI as `role: "user"`, so the
 		// CLI's transcript calls YOU "the user" — and a Pilot that reads that back reported to the
@@ -469,7 +470,9 @@ export function toDecision(call: { name: string; arguments: Record<string, unkno
 			const jobId = str(a.jobId).trim();
 			// A job with no name cannot be recognised when it ends; refuse it rather than park on nothing.
 			if (!jobId || jobId.length > 80) return { stuck: { why: "wait_for_job needs a jobId of at most 80 characters" } };
-			return { waitJob: { jobId, why: str(a.why) || "a background job it started is still running" } };
+			// The check-in hint is only what the CLI REPORTED; a missing or unusable one is dropped, and the platform bounds the rest.
+			const hint = typeof a.checkInSeconds === "number" && Number.isFinite(a.checkInSeconds) && a.checkInSeconds > 0 ? a.checkInSeconds : undefined;
+			return { waitJob: { jobId, why: str(a.why) || "a background job it started is still running", ...(hint !== undefined ? { checkInSeconds: hint } : {}) } };
 		}
 		default:
 			return { stuck: { why: `unknown tool ${call.name}` } };

@@ -38,7 +38,7 @@ import { type DeepLink, deepLinkFor } from "./console-links.js";
 import { codingCardId } from "./coding-board.js";
 import { type CodingQuestionIssue, type CodingQuestionSource, questionSourceLead, questionSourceNotice } from "./coding-question-source.js";
 import { DECISION_PARK_MS, MAX_PARK_WAKES } from "./coding-park.js";
-import { type JobAlive, waitForJob } from "./background-job-park.js";
+import { type JobAlive, type JobTerminalResult, waitForJob } from "./background-job-park.js";
 
 async function resolveSource(deps: Pick<PauseDeps, "sourceIssue">): Promise<CodingQuestionSource> {
 	if (!deps.sourceIssue) return { status: "none", issue: null };
@@ -168,9 +168,10 @@ export interface PauseDeps {
 	 * check, journalled; `end` clears the park, once.
 	 */
 	jobPark?: {
-		begin: (jobId: string, until: number) => Promise<void>;
+		begin: (jobId: string, until: number) => Promise<JobTerminalResult | null>;
 		wait: (jobId: string, k: number, timeoutMs: number) => Promise<boolean>;
 		check: (jobId: string, k: number) => Promise<JobAlive>;
+		deliver: (jobId: string, k: number) => Promise<boolean>;
 		end: (k: number) => Promise<void>;
 	};
 	/**

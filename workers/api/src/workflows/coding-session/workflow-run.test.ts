@@ -49,6 +49,7 @@ import { recordAnswer } from "../../lib/coder-question-store.js";
 import { requestCancel, isResumableStopReason } from "../../lib/agent-loop-store.js";
 import { DECISION_PARK_MS } from "../../lib/coding-park.js";
 import { backgroundJobEventType, BACKGROUND_JOB_PARK_FALLBACK_MS, JOB_PARK_MAX_MS, MAX_UNKNOWN_CHECKS, signalBackgroundJobDone } from "../../lib/background-job-park.js";
+import { markJobDelivered, recordJobOutcome } from "../../lib/background-job-store.js";
 
 // ── The harness ─────────────────────────────────────────────────────────────────────────────────
 
@@ -1452,5 +1453,204 @@ describe("signalBackgroundJobDone: the producer sends only to a run parked on a 
 		expect(sent.map((e) => e.type)).toEqual([backgroundJobEventType("job-1"), backgroundJobEventType("wrong-id")]);
 		expect(backgroundJobEventType("job-1")).not.toBe(backgroundJobEventType("wrong-id"));
 		expect(backgroundJobEventType("a b:c")).toMatch(/^[A-Za-z0-9_-]+$/);
+	});
+});
+
+// ── Recorded results, early wake, and the check-in (#1736, remaining acceptance) ──────────────────
+//
+// Invariant: a job's result is RECORDED first and the run signalled second, so the record — not the signal — is what the run trusts. A result that
+// arrived before the park is found when it parks, a lost signal is found at the next check-in, a duplicate or stale report changes nothing, and the
+// result is handed to the model by exactly one resume. While parked the run spends no model turn and no iteration.
+describe("a background job park: the recorded result (#1736)", () => {
+	const WAIT: CodingDecision = { waitJob: { jobId: "job-1", why: "the full test suite" } };
+	const DONE: CodingDecision = { finish: { status: "done", detail: "ok" } };
+	const woken = async () => "woken" as const;
+	const report = (over: Partial<Parameters<typeof recordJobOutcome>[1]> = {}, signal: Parameters<typeof recordJobOutcome>[3] = woken) =>
+		recordJobOutcome(env, { userId: "u1", instanceId: "i1", sessionId: "s1", jobId: "job-1", outcome: "succeeded", exitCode: 0, summary: "412 tests passed", ...over }, Date.now(), signal);
+	const jobRow = () => one<{ status: string; exit_code: number | null; summary: string | null; delivered_at: number | null }>("SELECT status, exit_code, summary, delivered_at FROM background_jobs WHERE run_id = 'run-1' AND job_id = 'job-1'");
+	const traced = (name: string) => rows<{ message: string }>(`SELECT message FROM agent_events WHERE event = 'coding.run.${name}'`).map((r) => r.message);
+	beforeEach(() => {
+		seedLoopRun();
+		decisions = [WAIT, DONE];
+	});
+	afterEach(() => vi.useRealTimers());
+
+	it("EARLY COMPLETION wakes the SAME run once and hands it the recorded result — zero model turns while parked", async () => {
+		const journal = newJournal();
+		let during = -1;
+		journal.onEvent = async () => {
+			during = decided.length;
+			expect(await report()).toEqual({ recorded: true, signal: "woken" });
+		};
+		const { result } = await run(params({ loopRunId: "run-1" }), journal);
+		expect(result.outcome).toBe("done");
+		expect(during).toBe(1);
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain('The background job "job-1" SUCCEEDED');
+		expect(decided[1].goal.resumeNote).toContain("(exit code 0)");
+		expect(decided[1].goal.resumeNote).toContain("412 tests passed");
+		expect(jobRow()).toMatchObject({ status: "succeeded", exit_code: 0 });
+		expect(jobRow().delivered_at).not.toBeNull();
+		expect(loopRun()).toMatchObject({ status: "completed", waiting_reason: null });
+		expect(journal.sleeps).toEqual([]);
+	});
+
+	const sent: string[] = [];
+	const recordSend = async (_e: unknown, _r: string, jobId: string) => {
+		sent.push(jobId);
+		return "woken" as const;
+	};
+	const sendRecorded = async (_e: unknown, runId: string, jobId: string) => {
+		sent.push(`${runId}/${jobId}`);
+		return "woken" as const;
+	};
+	it("a DUPLICATE or later report changes nothing: the first result stands and nothing is delivered twice", async () => {
+		sent.length = 0;
+		const journal = newJournal();
+		journal.onEvent = async () => {
+			expect(await report({}, recordSend)).toEqual({ recorded: true, signal: "woken" });
+			// The same report again, and a contradicting one: the first result stands and nobody is signalled a second time.
+			expect(await report({}, recordSend)).toEqual({ recorded: false, reason: "this job's result was already recorded" });
+			expect(await report({ outcome: "failed", exitCode: 1, summary: "late and wrong" })).toEqual({ recorded: false, reason: "this job's result was already recorded" });
+		};
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(sent).toEqual(["job-1"]);
+		expect(jobRow()).toMatchObject({ status: "succeeded", exit_code: 0 });
+		expect(await markJobDelivered(env, "run-1", "job-1", Date.now())).toBe(false); // already handed over once
+		expect(decided).toHaveLength(2);
+	});
+
+	it("FINISHED BEFORE THE PARK: the result is found at once — nothing is waited for and nothing is lost", async () => {
+		expect(await report({}, async () => "not_parked")).toEqual({ recorded: true, signal: "not_parked" });
+		const journal = newJournal();
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(journal.events).toEqual([]);
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain("SUCCEEDED");
+		expect(jobRow().delivered_at).not.toBeNull();
+		expect(traced("job_park_entered")[0]).toContain("had already finished");
+	});
+
+	it("a LOST SIGNAL is recovered at the check-in, which reads the record the event never announced", async () => {
+		const journal = newJournal();
+		journal.onEvent = async () => {
+			await report({ outcome: "failed", exitCode: 1, summary: "2 tests failed" }, async () => "failed");
+			return "timeout" as const;
+		};
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain('"job-1" FAILED');
+		expect(decided[1].goal.resumeNote).toContain("2 tests failed");
+		expect(traced("job_park_woke")[0]).toContain("check_in");
+		expect(traced("job_result_delivered")[0]).toContain("delivered to the run once");
+	});
+
+	it("the four outcomes stay distinct all the way to the model: success, failure, cancellation, unknown", async () => {
+		const said: Record<string, string> = {};
+		for (const outcome of ["succeeded", "failed", "cancelled", "unknown"] as const) {
+			d1.exec("DELETE FROM background_jobs; DELETE FROM agent_loop_runs");
+			seedLoopRun();
+			decisions = [WAIT, DONE];
+			decided.length = 0;
+			const journal = newJournal();
+			journal.onEvent = async () => void (await report({ outcome, exitCode: null, summary: null }));
+			await run(params({ loopRunId: "run-1" }), journal);
+			said[outcome] = decided[1].goal.resumeNote ?? "";
+		}
+		expect(said.succeeded).toContain("SUCCEEDED");
+		expect(said.failed).toContain("FAILED");
+		expect(said.cancelled).toContain("CANCELLED");
+		expect(said.unknown).toContain("could not be determined");
+		expect(new Set(Object.values(said)).size).toBe(4);
+	});
+
+	it("an UNRELATED job's result neither wakes nor resolves this park: it is not reported as this job's", async () => {
+		const journal = newJournal();
+		journal.onEvent = async () => {
+			await report({ jobId: "some-other-job", outcome: "succeeded" }, async () => "not_parked");
+			return "timeout" as const; // an event for another job is another event type: this wait never receives it
+		};
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(decided[1].goal.resumeNote).toContain("could not verify");
+		expect(decided[1].goal.resumeNote).not.toContain("SUCCEEDED");
+		expect(jobRow()).toMatchObject({ status: "running" });
+		expect(one<{ status: string }>("SELECT status FROM background_jobs WHERE run_id = 'run-1' AND job_id = 'some-other-job'").status).toBe("succeeded");
+	});
+
+	it("a STALE report — for a run that is no longer running on that session — records nothing and wakes nothing", async () => {
+		d1.exec("UPDATE agent_loop_runs SET status = 'completed' WHERE run_id = 'run-1'");
+		sent.length = 0;
+		expect(await report({}, sendRecorded)).toEqual({ recorded: false, reason: "no run is running on this session" });
+		expect(sent).toEqual([]);
+		expect(rows("SELECT * FROM background_jobs")).toEqual([]);
+		// Nor does another user's or another instance's report reach this run.
+		d1.exec("UPDATE agent_loop_runs SET status = 'running' WHERE run_id = 'run-1'");
+		expect((await report({ userId: "u2" })).recorded).toBe(false);
+		expect((await report({ instanceId: "i2" })).recorded).toBe(false);
+	});
+
+	it("a MISSING SIGNAL and no result is reported as unknown, never as done: the brain is handed the run with that said", async () => {
+		const journal = newJournal();
+		journal.onEvent = async () => "timeout" as const;
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(decided[1].goal.resumeNote).toContain("could not verify");
+		expect(decided[1].goal.resumeNote).not.toMatch(/SUCCEEDED|FAILED|finished/);
+		expect(traced("job_park_woke")[0]).toContain("timeout");
+	});
+
+	it("the CHECK-IN: a reported monitor interval is a bounded hint, not a deadline — and the default applies without one", async () => {
+		const timeouts: Array<number | undefined> = [];
+		for (const hint of [90, 5, 99_999, undefined, -3, 0]) {
+			d1.exec("DELETE FROM background_jobs; DELETE FROM agent_loop_runs");
+			seedLoopRun();
+			decisions = [{ waitJob: { jobId: "job-1", why: "x", ...(hint === undefined ? {} : { checkInSeconds: hint }) } }, DONE];
+			const journal = newJournal();
+			await run(params({ loopRunId: "run-1" }), journal);
+			timeouts.push(journal.events[0]?.timeout as number | undefined);
+		}
+		expect(timeouts).toEqual([90_000, 30_000, 900_000, 300_000, 300_000, 300_000]);
+	});
+
+	it("CANCEL while parked still ends the run `cancelled`, with the park cleared and no result delivered", async () => {
+		const journal = newJournal();
+		journal.onEvent = async () => {
+			await requestCancel(env, "u1", "run-1");
+			return "timeout" as const;
+		};
+		const { result } = await run(params({ loopRunId: "run-1" }), journal);
+		expect(result.outcome).toBe("cancelled");
+		expect(decided).toHaveLength(1);
+		expect(jobRow().delivered_at).toBeNull();
+		expect(traced("job_park_woke")[0]).toContain("Stopped by the owner");
+	});
+
+	it("RUNNER DISCONNECT: a check that cannot reach the runner is unknown — retried, then reported as unverifiable, never as finished", async () => {
+		jobCheck.mockImplementation(async () => ({ alive: "unknown" }));
+		const journal = newJournal();
+		journal.onEvent = async () => "timeout" as const;
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(journal.events).toHaveLength(3);
+		expect(decided[1].goal.resumeNote).toContain("could not verify");
+	});
+
+	it("the FIVE-MINUTE background test: parked for five minutes of (simulated) time with no model turn, resumed at once on completion, the result counted once", async () => {
+		const t0 = Date.now();
+		const journal = newJournal();
+		let during = -1;
+		journal.onEvent = async () => {
+			during = decided.length;
+			vi.useFakeTimers({ toFake: ["Date"] });
+			vi.setSystemTime(t0 + 5 * 60_000);
+			await report({ summary: "the five-minute suite passed" });
+		};
+		await run(params({ loopRunId: "run-1" }), journal);
+		expect(during).toBe(1); // one decision — the one that chose to wait — and no other while parked
+		expect(decided).toHaveLength(2);
+		expect(decided[1].goal.resumeNote).toContain("after 5 minutes");
+		expect(decided[1].goal.resumeNote).toContain("the five-minute suite passed");
+		expect(journal.sleeps).toEqual([]); // no sleep loop: the wait is an event, not polling
+		expect(rows("SELECT job_id FROM background_jobs WHERE delivered_at IS NOT NULL")).toHaveLength(1);
+		expect(traced("job_park_entered")).toHaveLength(1);
+		expect(traced("job_result_delivered")).toHaveLength(1);
 	});
 });

@@ -11,7 +11,8 @@ import type { WorkflowStep } from "cloudflare:workers";
 import { captureAndAnnounceQuestion, HUMAN_ONLY_WAIT_MS } from "../../lib/coder-question-sweep.js";
 import { markAnswerApplied } from "../../lib/coder-question-store.js";
 import { codingPauseStatus } from "../../lib/coding-answer.js";
-import { backgroundJobEventType, checkJobAliveWithRunner, type JobAlive } from "../../lib/background-job-park.js";
+import { backgroundJobEventType, checkJobAliveWithRunner, type JobAlive, type JobTerminalResult } from "../../lib/background-job-park.js";
+import { markJobDelivered, readJobTerminal, registerJob } from "../../lib/background-job-store.js";
 import { answerEventType, recordParkedWorkflow, recordParkMachine, releaseCheckout, resumeFromPark } from "../../lib/coding-park.js";
 import { askAnnouncement, whyBeyond } from "../../lib/coding-ask.js";
 import { clipMarked } from "../../lib/clip-marked.js";
@@ -293,15 +294,27 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 		// #1736: a job the run started parks at zero model cost; the session, process and checkout are NOT touched (the job is in them).
 		jobPark: loopRunId
 			? {
-					begin: (_jobId, until) =>
+					// Registers the job, and answers with a result that was recorded BEFORE the run parked: then nothing is waited for (#1736).
+					begin: (jobId, until) =>
 						runRetry(`jpark-${round}`, async () => {
+							await registerJob(env, { runId: loopRunId, instanceId, userId, sessionId, jobId, now: Date.now() });
+							const done = await readJobTerminal(env, loopRunId, jobId);
+							if (done) return { outcome: done.outcome, exitCode: done.exitCode, summary: done.summary } satisfies JobTerminalResult;
 							await recordParkedWorkflow(env, loopRunId, workflowInstanceId ?? loopRunId);
 							await recordLiveness(env, loopRunId, Date.now(), { reason: "background_job", until });
 							return null;
-						}).then(() => undefined),
+						}) as Promise<JobTerminalResult | null>,
 					wait: (jobId, k, timeoutMs) => step.waitForEvent(`jwait-${round}-${k}`, { type: backgroundJobEventType(jobId), timeout: timeoutMs }).then(() => true, () => false),
-					// No runner job registry exists yet, so with no probe this answers `unknown` — journalled so a replay reads back the same answer.
-					check: (jobId, k) => runRetry(`jcheck-${round}-${k}`, () => checkJobAliveWithRunner(jobId)) as Promise<JobAlive>,
+					// The RECORD first (a result the event never announced is found here), then the runner. No runner job probe exists yet, so with none this
+					// answers `unknown` — and the whole answer is journalled so a replay reads back the same one.
+					check: (jobId, k) =>
+						runRetry(`jcheck-${round}-${k}`, async () => {
+							const done = await readJobTerminal(env, loopRunId, jobId);
+							if (done) return { alive: false, terminal: { outcome: done.outcome, exitCode: done.exitCode, summary: done.summary } } satisfies JobAlive;
+							return checkJobAliveWithRunner(jobId);
+						}) as Promise<JobAlive>,
+					// One resume claims the result; a replay reads back the journalled answer, so it is handed over once.
+					deliver: (jobId, k) => runRetry(`jdeliver-${round}-${k}`, () => markJobDelivered(env, loopRunId, jobId, Date.now())) as Promise<boolean>,
 					end: (k) => runRetry(`junpark-${round}-${k}`, async () => {
 						await recordLiveness(env, loopRunId, Date.now(), null);
 						return null;
