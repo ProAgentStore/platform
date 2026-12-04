@@ -1492,6 +1492,71 @@ describe("signalBackgroundJobDone: the producer sends only to a run parked on a 
 // Invariant: a job's result is RECORDED first and the run signalled second, so the record — not the signal — is what the run trusts. A result that
 // arrived before the park is found when it parks, a lost signal is found at the next check-in, a duplicate or stale report changes nothing, and the
 // result is handed to the model by exactly one resume. While parked the run spends no model turn and no iteration.
+describe("decision records on the run's timeline (#1743)", () => {
+	type Rec = { type: string; body: Record<string, unknown> };
+	const timeline = (): Rec[] => rows<{ type: string; content: string }>("SELECT type, content FROM coding_timeline WHERE type IN ('decision', 'decision_outcome') ORDER BY seq").map((r) => ({ type: r.type, body: JSON.parse(r.content) }));
+	beforeEach(() => seedLoopRun());
+
+	it("a job result resumes the run: the decision records the result as evidence it had, and every decision has one outcome", async () => {
+		decisions = [{ waitJob: { jobId: "job-1", why: "the full test suite" } }, { finish: { status: "done", detail: "ok" } }];
+		const journal = newJournal();
+		journal.onEvent = async () => {
+			await recordJobOutcome(env, { userId: "u1", instanceId: "i1", sessionId: "s1", jobId: "job-1", outcome: "succeeded", exitCode: 0, summary: "412 tests passed" }, Date.now(), async () => "woken" as const);
+		};
+		await run(params({ loopRunId: "run-1" }), journal);
+		const t = timeline();
+		const decisionsOnly = t.filter((r) => r.type === "decision");
+		expect(decisionsOnly.map((r) => r.body.action)).toEqual(["wait_job", "finish_done"]);
+		// The second decision names the job result it was handed — by id and state, never its text.
+		const second = decisionsOnly[1].body as { evidence: Array<{ kind: string; state: string; id?: string; outcome?: string }>; reasonCode: string };
+		expect(second.evidence.find((e) => e.kind === "job_result")).toMatchObject({ state: "included", outcome: "succeeded" });
+		expect(second.reasonCode).toBe("finish_done");
+		expect(JSON.stringify(t)).not.toContain("412 tests passed");
+		// One outcome per decision, joined by id, written after it.
+		const outs = t.filter((r) => r.type === "decision_outcome");
+		expect(outs.map((o) => o.body.decisionId)).toEqual(decisionsOnly.map((d) => d.body.decisionId));
+		expect(outs.map((o) => o.body.result)).toEqual(["waiting_job", "done"]);
+		expect(new Set(decisionsOnly.map((d) => d.body.decisionId)).size).toBe(2);
+	});
+
+	it("an owner's answer resumes the run: the next decision's record says the answer was in its prompt, and an instruction is settled by its delivery receipt", async () => {
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "drop it" });
+		decisions = [
+			{ needsInput: { field: "Keep the old API or drop it?", why: "breaking change", options: ["keep it", "drop it"] } },
+			{ action: { kind: "message", text: "Remove the old API. Use token ghp_0123456789abcdefghijklmnopqrstuvwxyz01", author: "pilot" }, reason: "the owner chose to drop it", thought: "PRIVATE-REASONING" } as CodingDecision,
+			{ finish: { status: "done", detail: "ok" } },
+		];
+		await run(params({ loopRunId: "run-1" }));
+		const t = timeline();
+		const recs = t.filter((r) => r.type === "decision").map((r) => r.body as { action: string; reason: string | null; reasonCode: string; evidence: Array<{ kind: string; state: string }>; instruction?: { bytes: number } });
+		expect(recs.map((r) => r.action)).toEqual(["ask_owner", "send_instruction", "finish_done"]);
+		const send = recs[1];
+		expect(send.evidence.find((e) => e.kind === "owner_answer")).toMatchObject({ state: "included" });
+		expect(send.reason).toBe("the owner chose to drop it");
+		expect(send.instruction?.bytes).toBeGreaterThan(0);
+		const outcomes = t.filter((r) => r.type === "decision_outcome").map((r) => r.body);
+		const sendOutcome = outcomes[1] as { state: string; receipt?: string };
+		expect(sendOutcome.state).toBe("ok");
+		expect(sendOutcome.receipt).toBeDefined();
+		// Nothing private reached the store.
+		const all = JSON.stringify(t);
+		expect(all).not.toContain("PRIVATE-REASONING");
+		expect(all).not.toContain("ghp_0123456789");
+		expect(all).not.toContain("Remove the old API");
+	});
+
+	it("a send that fails is recorded as a failed outcome, with the failure still raised", async () => {
+		decisions = [{ action: { kind: "message", text: "do it", author: "pilot" } }, { finish: { status: "done", detail: "ok" } }];
+		runner["/coding/act"] = () => {
+			throw new Error("runner exploded");
+		};
+		await run(params({ loopRunId: "run-1" })).catch(() => undefined);
+		const outs = timeline().filter((r) => r.type === "decision_outcome");
+		expect(outs.length).toBeGreaterThan(0);
+		expect(outs[0].body.state).toBe("failed");
+	});
+});
+
 describe("a background job park: the recorded result (#1736)", () => {
 	const WAIT: CodingDecision = { waitJob: { jobId: "job-1", why: "the full test suite" } };
 	const DONE: CodingDecision = { finish: { status: "done", detail: "ok" } };

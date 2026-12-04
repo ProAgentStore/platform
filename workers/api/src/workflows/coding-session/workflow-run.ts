@@ -64,6 +64,8 @@ import { finishLoopRun, settledRunStatus, grantRunIterations, recordIteration, t
 import { tryDequeueAndStart } from "../../lib/objective-queue-start.js";
 import { clearRepoBlocker, markRunPreflightBlocked, setRepoBlocker } from "../../lib/repo-admission-blocker.js";
 import { wakeIdleCoder } from "../../lib/auto-pickup.js";
+import { DECISION_RECORD_VERSION, type DecisionOutcome, recordDecisionOutcome } from "../../lib/coding-decision-record.js";
+import type { EvidenceRef } from "../../lib/coding-decision-types.js";
 import { type PilotDecideOutcome, pilotDecide, unwrapPilotDecide } from "../../lib/pilot-decide.js";
 import { type CodingRunEvent, traceCodingRun } from "../../lib/coding-run-trace.js";
 import { codingCrashReport, outcomeWord, runOutcomeNote } from "../../lib/coding-run-report.js";
@@ -413,6 +415,17 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 			if (state !== "delivered") await postToChat(`**Loop** — ${line}`);
 		});
 	// Set when the required envelope was refused (#1019): nothing more reaches the engine, and the next snapshot ends the run.
+	// The coordinator decision in flight and the round it belongs to (#1743): what the platform did about it is recorded once, joined by its id.
+	let currentRound = 0;
+	let currentDecision: { id: string; startedAt: number; settled: boolean } | null = null;
+	const settleDecision = async (_label: string, out: Omit<DecisionOutcome, "v" | "decisionId" | "at" | "durationMs">): Promise<void> => {
+		const d = currentDecision;
+		if (!d || d.settled) return;
+		d.settled = true;
+		const at = Date.now();
+		// Not a journalled step (no durable step name moves, #1359): the write is one per decisionId and best-effort, so a replay finds it there and writes nothing.
+	await recordDecisionOutcome(env, traceCtx, { v: DECISION_RECORD_VERSION, decisionId: d.id, at, durationMs: Math.max(0, at - d.startedAt), ...out });
+	};
 	let refusedStop: string | null = null;
 	// #1053: the turn the run waits on (its checkpoint), whether the act in flight is that turn's one recovery,
 	// and — when a lost turn cannot be resumed — the run's ending.
@@ -495,7 +508,16 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 			const prepare = (x: CodingActionKind) => withTurnReplay(env, { instanceId, userId, repoId, repoName: goal.repo, clientType: goal.clientType }, x);
 			const node = () => conn.runnerNode ?? null;
 			const before = { engine: lastEngine, node: node() }; // where this act is dispatched — the checkpoint when its reply is lost
-			const { pane, receipt } = await sendAct({ sessionId, run: runRetry, guard, call: (path, body) => callRunner(conn, path, body), node, engine: () => lastEngine, prepare }, label, compose);
+			let sent: Awaited<ReturnType<typeof sendAct>>;
+			try {
+				sent = await sendAct({ sessionId, run: runRetry, guard, call: (path, body) => callRunner(conn, path, body), node, engine: () => lastEngine, prepare }, label, compose);
+			} catch (e) {
+				// The decision was made and its action did not happen: said, with a classified redacted error, and the failure still propagates.
+				await settleDecision(label, { state: "failed", error: { class: e instanceof Error ? e.name : "Error", message: e instanceof Error ? e.message : String(e) } });
+				throw e;
+			}
+			const { pane, receipt } = sent;
+			await settleDecision(label, { state: receipt.outcome === "accepted" || receipt.outcome === "predecessor" ? "ok" : "unconfirmed", receipt: receipt.outcome });
 			objective?.sent(); // counted before its pane can settle a delivery receipt; settlement itself waits for the generation check
 			await measured(Promise.resolve(pane));
 			if (receipt.outcome === "unknown" || receipt.outcome === "conflict") {
@@ -517,13 +539,19 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 		// loop spends money, so it is the only place a budget has to sit (#159).
 		// The controller's provider calls run under ONE recovery policy (#907, lib/pilot-decide.ts): an exhausted
 		// stall is returned across the step and raised here, so the step retry never multiplies it.
-		decide: async (p) =>
-			unwrapPilotDecide(
-				(await step.do(probe.at(`s${n++}-decide`), DECIDE_RETRY, () =>
-					pilotDecide(env, { userId, instanceId, repoId, sessionId, runStartedAt, loopRunId: event.payload.loopRunId ?? null, budgetId: event.payload.budgetId, depth: event.payload.depth, params: p }),
+		decide: async (p) => {
+			const decideLabel = probe.at(`s${n++}-decide`);
+			// Deterministic per decide step, so a replay or a step retry names the same decision and writes it once (#1743).
+			const decisionId = `d:${runKey}:${decideLabel}`;
+			const decided = unwrapPilotDecide(
+				(await step.do(decideLabel, DECIDE_RETRY, () =>
+					pilotDecide(env, { userId, instanceId, repoId, sessionId, runStartedAt, loopRunId: event.payload.loopRunId ?? null, budgetId: event.payload.budgetId, depth: event.payload.depth, decisionId, round: currentRound, params: p }),
 				)) as PilotDecideOutcome,
 				p.goal,
-			),
+			);
+			currentDecision = { id: decisionId, startedAt: Date.now(), settled: false };
+			return decided;
+		},
 		// Poll capture until the CLI goes idle, BACKING OFF as the turn proves long (#523). A
 		// flat 2-second poll spent 2 subrequests per second of Engine work against a ceiling
 		// Cloudflare applies per WORKFLOW INSTANCE, so three runs exhausted it at ~2 hours and
@@ -866,6 +894,7 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 		const stepCeiling = (await step.do("iteration-ceiling", async () => (await resolveAccountCeilings(env, userId).catch(() => null))?.loopMaxIterations ?? stepCap)) as number;
 		let grantedSteps: number | null = null; // #1236: the owner's approval at the cap sizes the NEXT round
 		for (let round = 0; round < 12 && !syncGate.blocked; round++) {
+			currentRound = round;
 			// The caller's cap when it named one, the historical 40 when it did not (#374).
 			// An interruption is retried in place after a published backoff (#855); anything else — or
 			// one past the bound — is rethrown to the terminal catch below.
@@ -874,6 +903,8 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 				roundDeps,
 				{ next: () => ++interruptions },
 			);
+			// A decision that sent nothing (finish, ask, wait, stuck) is settled by how the round ended (#1743); an instruction was settled at its act.
+			await settleDecision(`r${round}`, { state: result.outcome === "failed" || result.outcome === "engine_error" ? "failed" : "handed_off", result: result.outcome });
 			// A refused envelope is neither a failed objective nor an owner cancel: its own, continuable reason (#1019).
 			if (refusedStop) {
 				crashReason = "constraint_refused";
@@ -889,6 +920,7 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 			// Both are consumed by the round above — cleared so a stale handoff value or a stale platform note isn't re-injected into a later round.
 			goal.userHint = undefined;
 			goal.resumeNote = undefined;
+			goal.evidence = undefined;
 			// WHICH pause this is, how long it may last and what the owner is told: `lib/coding-pause.ts`.
 			// "How long may a run wait, and for what" is a rule, and a rule inside a Workflow can only be
 			// tested by running one (#541).
@@ -926,6 +958,10 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 			goal.userHint = pause.userHint;
 			goal.ownerTurns = ownerTurns; // run-scoped; userHint is not — a resume clears it (#505, see CodingGoal)
 			goal.resumeNote = pause.resumeNote;
+			// What the platform put in front of the next decision, for its record: the owner's answer as the one-round hint, a job's result (#1743).
+			const handed: EvidenceRef[] = [...(pause.evidence ?? [])];
+			if (pause.userHint) handed.push({ kind: "owner_answer", state: "included", delivery: "one_round_hint", ...(pause.answerQuestionId ? { id: pause.answerQuestionId } : { detail: "no question record: answered at the takeover" }) });
+			goal.evidence = handed.length ? handed : undefined;
 		}
 	} catch (e) {
 		// A step exhausted its retries and threw — record it so the finally still

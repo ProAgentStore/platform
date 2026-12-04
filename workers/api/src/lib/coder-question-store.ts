@@ -9,6 +9,7 @@ import type { Env } from "../types.js";
 import { clipMarked } from "./clip-marked.js";
 import { redactText } from "./local-browser/contract.js";
 import { codingQuestionIssueUrl } from "./coding-question-source.js";
+import { currentRequestId } from "./request-context.js";
 
 export type CoderQuestionState = "waiting_human" | "brain_deciding" | "answered_human" | "answered_brain" | "escalated" | "unresolved" | "expired";
 export type AnswerVia = "console" | "mcp" | "brain";
@@ -55,7 +56,7 @@ export interface CoderQuestion {
 	/** #1417: the last time the sweep re-surfaced a still-parked question to the owner. Independent of
 	 *  askedAt/expiresAt — a nudge changes neither; it only says when the NEXT one is due. */
 	nudgedAt: number | null;
-	history: Array<{ at: number; from: CoderQuestionState | null; to: CoderQuestionState; note: string }>;
+	history: Array<{ at: number; from: CoderQuestionState | null; to: CoderQuestionState; note: string; rid?: string }>;
 }
 
 type Row = Record<string, unknown>;
@@ -209,7 +210,7 @@ export async function transitionCoderQuestion(
 			fields.reason ?? null,
 			fields.model ?? null,
 			fields.promptHash ?? null,
-			JSON.stringify({ at: now, from: from.length === 1 ? from[0] : null, to, note }),
+			JSON.stringify({ at: now, from: from.length === 1 ? from[0] : null, to, note, ...(currentRequestId() ? { rid: currentRequestId() } : {}) }), // rid (#1743): the call that made this change, the key into mcp_audit_log
 			fields.evidence ? JSON.stringify(fields.evidence) : null,
 			fields.risks ? JSON.stringify(fields.risks) : null,
 			fields.answeredVia ?? null,

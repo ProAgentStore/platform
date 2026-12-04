@@ -17,6 +17,7 @@ import type { Env } from "../types.js";
 import { isCancelRequested } from "./agent-loop-store.js";
 import { decideWithinBudget } from "./coding-decide-budget.js";
 import { type CodingDecision, type CodingGoal, type CodingPaneSnapshot, decideCodingAction } from "./coding-loop.js";
+import { buildDecisionRecord, recordDecision } from "./coding-decision-record.js";
 import { refreshGoalConstraints } from "./coding-standing-constraints.js";
 import type { ScopeConstraint } from "./coding-scope-constraints.js";
 import { ControllerAiCancelled, ControllerAiStalled, type ControllerAiPolicy, controllerAiCall } from "./controller-ai-recovery.js";
@@ -41,6 +42,9 @@ export interface PilotDecideInput {
 	loopRunId?: string | null;
 	budgetId?: string | null;
 	depth?: number;
+	/** Deterministic per decide step (#1743): the key its decision record and outcome are joined and de-duplicated by. Absent: no record. */
+	decisionId?: string;
+	round?: number;
 	/** `atCap` (#1261): routes to the one-off cap-report decision instead of a normal action round. */
 	params: { goal: CodingGoal; actionLog: string[]; snapshot: CodingPaneSnapshot; atCap?: boolean };
 }
@@ -68,6 +72,16 @@ export async function pilotDecide(env: Env, input: PilotDecideInput, opts: { pol
 					return decided;
 				}),
 		);
+		if (input.decisionId) {
+			// Inside the journalled step, after the decision exists and before it is returned: a replay returns the journalled result and
+			// never runs this again, and a step retry finds the record already there (one per decisionId). Best-effort — never costs the decision.
+			try {
+				const rec = await buildDecisionRecord(env, { decisionId: input.decisionId, runId: loopRunId ?? null, sessionId: input.sessionId, round: input.round ?? 0, stepsSoFar: input.params.actionLog.length, goal: input.params.goal, decision: decision as CodingDecision });
+				await recordDecision(env, { userId: input.userId, instanceId: input.instanceId, sessionId: input.sessionId, runId: loopRunId ?? null }, rec);
+			} catch {
+				// instrumentation only
+			}
+		}
 		return { decision: decision as CodingDecision, constraints: input.params.goal.scopeConstraints };
 	} catch (e) {
 		if (e instanceof ControllerAiStalled) return { stalled: { message: e.message, attempts: e.attempts } };

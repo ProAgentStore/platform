@@ -31,6 +31,7 @@
  *
  * PURE except for {@link signalBackgroundJobDone}, the one effect here.
  */
+import type { EvidenceRef } from "./coding-decision-types.js";
 import type { Env } from "../types.js";
 import type { JobBinding, JobOutcome } from "./background-job-bind.js";
 
@@ -199,7 +200,7 @@ export async function signalBackgroundJobDone(env: Pick<Env, "DB" | "CODING_SESS
 export async function waitForJob<R extends JobResult>(
 	deps: JobPauseDeps,
 	input: { round: number; result: R; state?: { jobRefused?: boolean } },
-): Promise<{ resume: true; resumeNote: string } | { resume: false; result: R }> {
+): Promise<{ resume: true; resumeNote: string; /** What this resume actually handed the run (#1743): ids and states, never the result text. */ evidence?: EvidenceRef[] } | { resume: false; result: R }> {
 	const { result, round } = input;
 	const job = result.waitJob;
 	if (!job || !deps.jobPark) {
@@ -230,7 +231,7 @@ export async function waitForJob<R extends JobResult>(
 		const delivered = await park.deliver(jobId, 0);
 		await deps.trace?.("job_result_delivered", `Background job ${jobId} had finished before the park; its result was ${delivered ? "delivered to the run" : "already delivered earlier"}.`, { attempt: 0, jobId, outcome: finishedBefore.outcome, source: "before_park", delivered });
 		await deps.announce(`▶ Background job \`${jobId}\` had already finished — resuming with its result.`);
-		return { resume: true, resumeNote: delivered ? describeJobResult(jobId, finishedBefore, 0) : `The result of background job "${jobId}" was already delivered to this run earlier.` };
+		return { resume: true, resumeNote: delivered ? describeJobResult(jobId, finishedBefore, 0) : `The result of background job "${jobId}" was already delivered to this run earlier.`, evidence: [jobEvidence(jobId, finishedBefore.outcome, delivered)] };
 	}
 	await deps.announce(
 		`⏸ **Waiting for background job \`${jobId}\`** on ${deps.repo}: ${job.why}. No further turns are spent while it runs; the run resumes when it ends, or checks on it (first in ${Math.round(firstMs / 1000)} seconds, then less often, for up to ${Math.round(JOB_PARK_MAX_MS / 60_000)} minutes).`,
@@ -251,17 +252,24 @@ export async function waitForJob<R extends JobResult>(
 		const source = wake.terminal ? (arrived ? "event" : "check_in") : arrived ? "event_unrecorded" : "timeout";
 		await deps.trace?.("job_park_woke", `Woke from the park on background job ${jobId}: ${source}${wake.terminal ? ` (${wake.terminal.outcome})` : ""}.`, { attempt: k + 1, jobId, source, outcome: wake.terminal?.outcome ?? null, arrived, elapsedMs: elapsed });
 		let note = wake.resumeNote;
+		let evidence: EvidenceRef[] = [{ kind: "job_result", state: "unknown", id: jobId, detail: "no recorded result: the park ended on a bound or an unconfirmed finish" }];
 		if (wake.terminal) {
 			const delivered = await park.deliver(jobId, k);
 			await deps.trace?.("job_result_delivered", `Background job ${jobId} result ${delivered ? "delivered to the run once" : "was already delivered earlier"}.`, { attempt: k + 1, jobId, outcome: wake.terminal.outcome, source, delivered });
 			if (!delivered) note = `The result of background job "${jobId}" was already delivered to this run earlier.`;
+			evidence = [jobEvidence(jobId, wake.terminal.outcome, delivered)];
 		}
 		await park.end(k);
 		await deps.announce(wake.finished ? `▶ Background job \`${jobId}\` finished — resuming.` : `▶ Resuming after waiting for background job \`${jobId}\`: it could not be confirmed finished.`);
-		return { resume: true, resumeNote: note };
+		return { resume: true, resumeNote: note, evidence };
 	}
 	await park.end(MAX_CHECKS);
 	return { resume: true, resumeNote: `The platform stopped waiting for background job "${jobId}". Look at its output yourself.` };
+}
+
+/** The evidence a job's wake handed the run: its result when this resume carried it, else said to be elsewhere. */
+function jobEvidence(jobId: string, outcome: string, delivered: boolean): EvidenceRef {
+	return delivered ? { kind: "job_result", state: "included", id: jobId, outcome, delivery: "resume_note" } : { kind: "job_result", state: "not_in_prompt", id: jobId, outcome, detail: "already delivered to this run earlier" };
 }
 
 /** A guard on the loop, far past what the 2-hour bound allows at the shortest intervals (about 25 check-ins at the default schedule). */

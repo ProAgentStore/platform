@@ -30,7 +30,13 @@ export type TimelineType =
 	 * rather than present with `turns:[]` when the drain produced no records — which is every poll
 	 * where no turn completed.
 	 */
-	| "usage";
+	| "usage"
+	/**
+	 * One coordinator decision and the evidence it actually had (#1743). `content` is the bounded, redacted JSON of a `DecisionRecord`
+	 * (coding-decision-record.ts). Append-only; what the platform then did is a separate `decision_outcome` row joined by `decisionId`.
+	 */
+	| "decision"
+	| "decision_outcome";
 
 export interface TimelineEntry {
 	seq: number;
@@ -350,6 +356,13 @@ export interface FeedEvent {
 	 * Absent on all other row types.
 	 */
 	usage?: EngineUsageTurn[];
+	/**
+	 * The parsed record of a `decision` / `decision_outcome` row (#1743). `decisionMalformed` instead when the stored JSON cannot be read:
+	 * a damaged row is said to be damaged, never shown as an empty decision.
+	 */
+	decision?: unknown;
+	decisionOutcome?: unknown;
+	decisionMalformed?: true;
 }
 
 export interface TimelineFeed {
@@ -475,6 +488,17 @@ export async function loadTimelineFeed(
 				if (Array.isArray(parsed.turns) && parsed.turns.length) ev.usage = parsed.turns;
 			} catch {
 				/* best-effort: a malformed row is omitted, not a 500 */
+			}
+		} else if (entry.type === "decision" || entry.type === "decision_outcome") {
+			// The record is bounded JSON well inside the per-row cap, so it is never cut mid-object; a row that does not parse is flagged, not hidden.
+			try {
+				const parsed = JSON.parse(entry.content) as unknown;
+				if (parsed && typeof parsed === "object") {
+					if (entry.type === "decision") ev.decision = parsed;
+					else ev.decisionOutcome = parsed;
+				} else ev.decisionMalformed = true;
+			} catch {
+				ev.decisionMalformed = true;
 			}
 		}
 		built.push(ev);
@@ -786,7 +810,8 @@ export async function sweepTerminalSnapshots(env: Env): Promise<number> {
  * prompt — so it remembers the conversation, what the agent did, and outcomes.
  */
 export async function contextForCopilot(env: Env, sessionId: string, limit = 40): Promise<string> {
-	const entries = await loadTimeline(env, sessionId, limit);
+	// Decision records (#1743) are the operator's audit trail: the co-pilot's context is the conversation, not its own bookkeeping.
+	const entries = (await loadTimeline(env, sessionId, limit)).filter((e) => e.type !== "decision" && e.type !== "decision_outcome");
 	if (!entries.length) return "";
 	const label: Record<TimelineType, string> = {
 		chat_user: "You(user)",
@@ -797,6 +822,8 @@ export async function contextForCopilot(env: Env, sessionId: string, limit = 40)
 		outcome: "Outcome",
 		system: "System",
 		usage: "Engine spend",
+		decision: "Coordinator decision",
+		decision_outcome: "Decision outcome",
 	};
 	return entries
 		.map((e) => {

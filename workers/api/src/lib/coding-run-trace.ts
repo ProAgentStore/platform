@@ -69,6 +69,10 @@ export type CodingRunEvent =
 	| "coding.run.job_result_delivered"
 	/** A job's result was recorded and what the signal did — not its text (#1736). */
 	| "coding.run.job_result_recorded"
+	/** A coordinator decision: the action, a reason code, and which evidence the prompt actually had — ids and states, never text (#1743). */
+	| "coding.run.decision"
+	/** What the platform then did about that decision, joined by `decisionId` (#1743). */
+	| "coding.run.decision_outcome"
 	| "coding.run.provider_retry_scheduled"
 	/** The backoff elapsed and the run resumed to resend (#1391). */
 	| "coding.run.provider_retry_attempt"

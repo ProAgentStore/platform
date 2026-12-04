@@ -5,6 +5,7 @@
  * importing each other. `coding-loop.ts` re-exports every one, so existing importers are unchanged.
  */
 import type { AskNeedsInput } from "./coding-ask.js";
+import type { EvidenceRef } from "./coding-decision-types.js";
 import type { EngineInputs } from "./coding-engine-inputs.js";
 import type { ObjectiveOrigin } from "./coding-objective-origin.js";
 import type { PilotModelId } from "./pilot-model.js";
@@ -58,6 +59,11 @@ export interface CodingGoal {
 	 * window has reset (`engineResumeNote`). One round reads it and the workflow then clears it.
 	 */
 	resumeNote?: string;
+	/**
+	 * What the platform handed THIS round beyond the standing prompt, for the decision record (#1743): the owner answer applied as `userHint`, a background
+	 * job's result. Ids and sizes only, never text; one round reads it and the workflow clears it beside `userHint`.
+	 */
+	evidence?: EvidenceRef[];
 	/**
 	 * The owner's IANA zone, resolved once per run, for the clock the brain converts against (#541).
 	 *
@@ -166,6 +172,8 @@ export type CodingOutcome = "done" | "stuck" | "needs_input" | "failed" | "max_s
 export interface CodingDecision {
 	pilotRouting?: PilotInferenceReply["pilotRouting"];
 	thought?: string;
+	/** A short operator-facing reason the brain gave with its tool call (#1743). Not its reasoning: that is never kept. */
+	reason?: string;
 	action?: CodingActionKind;
 	/** What the Pilot wants to still know at its next decision (#822) — see {@link LEARNED_MAX}. */
 	learned?: string;

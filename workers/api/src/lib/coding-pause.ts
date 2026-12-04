@@ -18,6 +18,7 @@
 // is a rule, and rules that sit inside a Workflow can only be tested by running one. Effects are
 // INJECTED ({@link PauseDeps}) exactly as `makeRunnerGuard` injects its probe/sleep/announce/tick,
 // so the whole pause machine unit-tests with no D1, no relay and no Workflow.
+import type { EvidenceRef } from "./coding-decision-types.js";
 import {
 	ENGINE_WAIT_TICK_MS,
 	engineResumeMessage,
@@ -276,7 +277,7 @@ function asQuestionWait(v: unknown): QuestionWait | null {
 export const BRAIN_WAIT_POLL_MS = 60_000;
 
 export type PauseVerdict =
-	| { resume: true; /** The run switched to its configured fallback model (#1392): the workflow tells the turn reducer so a recovery is recorded as one. */ fallbackModel?: string; userHint?: string; resumeNote?: string; ownerTurn?: boolean; /** The owner's answer as given (#1236). */ answer?: string; /** #1236: steps the owner granted for the next round. */ grantSteps?: number }
+	| { resume: true; /** The run switched to its configured fallback model (#1392): the workflow tells the turn reducer so a recovery is recorded as one. */ fallbackModel?: string; userHint?: string; resumeNote?: string; ownerTurn?: boolean; /** What a background job's wake handed the run (#1743). */ evidence?: EvidenceRef[]; /** The owner's answer as given (#1236). */ answer?: string; /** #1236: steps the owner granted for the next round. */ grantSteps?: number; /** The question this answer belongs to (#1743), so the next decision's record can name the evidence it had. */ answerQuestionId?: string }
 	| { resume: false; result: CodingResult; stopReason?: LoopStopReason };
 
 /**
@@ -437,6 +438,7 @@ async function waitForHuman(deps: PauseDeps, input: { round: number; result: Cod
 		ownerTurn: true,
 		userHint: answerHint(result, options, value),
 		answer: value,
+		...(wait?.questionId ? { answerQuestionId: wait.questionId } : {}),
 	};
 }
 
@@ -497,7 +499,7 @@ async function parkOnQuestion(
 		await deps.card("running");
 		await deps.announce(`▶️ **Resumed with your answer** on ${deps.repo}: ${label}. ${engine.line}${engine.moved ? `\n\n${engine.moved}` : ""}`);
 		// What moved on the base rides the SAME turn as the answer (#1078): the answer was given against the state before it.
-		return { resume: true, ownerTurn: true, userHint: answerHint(result, options, status.value), answer: status.value, ...(engine.moved ? { resumeNote: engine.moved } : {}) };
+		return { resume: true, ownerTurn: true, userHint: answerHint(result, options, status.value), answer: status.value, answerQuestionId: questionId, ...(engine.moved ? { resumeNote: engine.moved } : {}) };
 	}
 	return {
 		resume: false,

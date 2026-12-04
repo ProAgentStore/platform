@@ -96,6 +96,8 @@ const LABEL: Record<TimelineType, string> = {
 	outcome: "outcome",
 	system: "the platform noted",
 	usage: "engine spend",
+	decision: "coordinator decision",
+	decision_outcome: "coordinator decision outcome",
 };
 
 /**
@@ -139,6 +141,8 @@ export const SEED_CLOSING = "END OF BRIEF. The instruction follows.";
  * into a missing session, which is the one trade this whole file is not allowed to make.
  */
 function renderEntry(e: TimelineEntry, now: number): string {
+	// Decision records (#1743) are the operator's audit trail, not context for an engine: the brief must not echo them.
+	if (e?.type === "decision" || e?.type === "decision_outcome") return "";
 	const content = typeof e?.content === "string" ? e.content : "";
 	const body = (e.type === "terminal" ? content.slice(-TERMINAL_CHARS) : content.slice(0, NARRATIVE_CHARS)).trim();
 	if (!body) return "";

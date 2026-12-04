@@ -5,6 +5,7 @@
  * (`CodingGoal`, `CodingDecision`, …) stay there and are imported here as TYPES only, so there is no runtime cycle.
  * `coding-loop.ts` re-exports everything below, so every existing importer is unchanged.
  */
+import { clipMarked } from "./clip-marked.js";
 import { askOwnerDecision } from "./coding-ask.js";
 import { systemPromptSections, systemPromptText, type StreamDeadlines, type SystemPromptBlock } from "./user-ai.js";
 import { DEFAULT_PILOT_MODEL } from "./pilot-model.js";
@@ -56,6 +57,10 @@ export const CODING_TOOLS = [
 			type: "object",
 			properties: {
 				text: { type: "string" },
+				reason: {
+					type: "string",
+					description: "Optional, one sentence an operator can read: which evidence you relied on (an owner's answer, a job's result, the terminal) and why this instruction follows. A summary for the audit trail, not your reasoning.",
+				},
 				learned: {
 					type: "string",
 					description: `Optional, at most ${LEARNED_MAX} characters: what the terminal just told you that you will still need at a later decision (what an issue asks for, which file holds what, what already landed). It is added to your step log, which is the ONLY thing you keep between decisions.`,
@@ -449,7 +454,7 @@ export function toDecision(call: { name: string; arguments: Record<string, unkno
 			// he was never asked about. The other doors into `/coding/act` (the console's manual
 			// `/message`, MCP, the Overseer) declare nothing, and the runner renders that as
 			// nothing rather than as a claim; see `packages/browser-runner/src/coding/turn-author.ts`.
-			return { action: { kind: "message", text: str(a.text), author: "pilot" }, learned: str(a.learned).trim().slice(0, LEARNED_MAX) || undefined };
+			return { action: { kind: "message", text: str(a.text), author: "pilot" }, learned: str(a.learned).trim().slice(0, LEARNED_MAX) || undefined, ...(str(a.reason).trim() ? { reason: clipMarked(str(a.reason).trim(), 600) } : {}) };
 		case "press_keys":
 			// No longer offered; if an older/cached tool list produces one, say so honestly rather
 			// than routing it into a no-op that reads as success.
