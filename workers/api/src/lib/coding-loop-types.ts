@@ -13,6 +13,7 @@ import type { PilotInferenceReply } from "./pilot-routing.js";
 import type { MergePolicy } from "./coding-authority.js";
 import type { EngineTurnReport } from "./coding-turn-outcome.js";
 import type { ScopeConstraint } from "./coding-scope-constraints.js";
+import type { EvaluatedPrerequisite, VerifiedBase } from "./run-prerequisites.js";
 
 export interface CodingGoal {
 	/** Coding controller policy; separate from advisory Brain and the local coding engine. */
@@ -64,6 +65,10 @@ export interface CodingGoal {
 	 * job's result. Ids and sizes only, never text; one round reads it and the workflow clears it beside `userHint`.
 	 */
 	evidence?: EvidenceRef[];
+	/** The checkout as the PLATFORM verified it at this run's start (#1389): clean, on its branch, level with upstream, at a head. Absent when it could not. */
+	verifiedBase?: VerifiedBase;
+	/** What the platform recorded as done in earlier rounds or starts of this run, each against the checkout verified now (#1389). */
+	prerequisites?: EvaluatedPrerequisite[];
 	/**
 	 * The owner's IANA zone, resolved once per run, for the clock the brain converts against (#541).
 	 *

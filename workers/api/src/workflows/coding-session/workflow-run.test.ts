@@ -43,6 +43,7 @@ import type { CodingDecision, CodingGoal } from "../../lib/coding-loop.js";
 import { realSchemaD1, seedTenant, type RealSchemaD1 } from "../../lib/d1-sqlite.js";
 import { canonicalBinding } from "../../lib/coding-ask.js";
 import { ownerDirectivesBlock } from "../../lib/coding-owner-directives.js";
+import { systemPromptBlocks } from "../../lib/coding-pilot.js";
 import { setControllerAiSleepForTest } from "../../lib/controller-ai-recovery.js";
 import { UserAiProviderError } from "../../lib/user-ai.js";
 import type { Env } from "../../types.js";
@@ -1497,10 +1498,12 @@ describe("an answered question: reused only for the same bound question, kept as
 	const asked = () => one<{ n: number }>("SELECT COUNT(*) AS n FROM coder_questions").n;
 	const needsInputEvents = () => rows<{ id: string }>("SELECT id FROM instance_runtime_task_events WHERE type = 'agent.needs_input'").length;
 	const deploy = (target: string, environment = "production") => ({ action: "deploy", target, environment });
-	const answered = (id: string, q: string, options: string[], answer: string, binding: ReturnType<typeof deploy> | null) =>
+	// The checkout head the test runner's sync reports (IN_SYNC, as the 8-character short sha the verdict carries): the platform's verified base, which a bound answer is scoped to (#1389).
+	const HEAD = "aaaaaaaa";
+	const answered = (id: string, q: string, options: string[], answer: string, binding: ReturnType<typeof deploy> | null, base: string | null = HEAD) =>
 		d1.sqlite
 			.prepare(`INSERT INTO coder_questions (id, instance_id, user_id, session_id, run_id, question, options, state, asked_at, expires_at, answered_at, decision, applied_at, answered_by, scope_binding, history) VALUES (?, 'i1', 'u1', 's1', 'run-1', ?, ?, 'answered_human', 1, 99, 5000, ?, 5001, 'human', ?, '[]')`)
-			.run(id, q, JSON.stringify(options), answer, canonicalBinding(binding));
+			.run(id, q, JSON.stringify(options), answer, canonicalBinding(binding, base));
 	const Q = "Deploy billing to production?";
 	const ask = (field: string, binding: ReturnType<typeof deploy> | null, options = ["Yes", "No"]): CodingDecision => ({ needsInput: { field, why: "needs a go-ahead", options, ...(binding ? { binding } : {}) } });
 	beforeEach(() => seedLoopRun());
@@ -1562,6 +1565,85 @@ describe("an answered question: reused only for the same bound question, kept as
 		await run(params({ loopRunId: "run-1" }));
 		expect(decided).toHaveLength(3);
 		for (const d of decided) expect(d.goal.ownerDirectives?.map((x) => x.questionId)).toContain("q-old");
+	});
+
+	// ── Resume acceptance (#1389): what the platform verified is restored, and nothing is inferred ──
+	const prereq = (runId: string, key: string, kind: "base_verified" | "job_result", head: string | null, summary: string, at = 1000) =>
+		d1.sqlite.prepare("INSERT INTO run_prerequisites (run_id, key, kind, head, summary, ref, recorded_at) VALUES (?, ?, ?, ?, ?, NULL, ?)").run(runId, key, kind, head, summary, at);
+	const dirtyTree = () => {
+		runner["/coding/git"] = () => ({ output: "## main...origin/main\n M src/a.ts\n" });
+	};
+	const movedTo = (head: string) => {
+		runner["/coding/sync"] = () => ({ ...IN_SYNC, localHead: head, remoteHead: head });
+	};
+
+	it("a clean checkout the platform verified is recorded, and the prompt says start-up is done — without inventing anything", async () => {
+		await run(params({ loopRunId: "run-1" }));
+		expect(decided[0].goal.verifiedBase).toMatchObject({ head: HEAD, branch: "main", upstream: "origin/main" });
+		expect(rows<{ key: string; kind: string; head: string }>("SELECT key, kind, head FROM run_prerequisites WHERE run_id = 'run-1'")).toEqual([{ key: `base:${HEAD}`, kind: "base_verified", head: HEAD }]);
+		const prompt = systemPromptBlocks(decided[0].goal as CodingGoal).map((b) => b.text).join("");
+		expect(prompt).toContain("Start-up is done");
+		expect(prompt).toContain("do not send `git pull --ff-only` again");
+		expect(prompt).toContain("They do not authorize anything new");
+	});
+
+	it("FRESH-ENGINE RESTART: the receipts a previous start recorded come back, judged against the checkout verified now", async () => {
+		prereq("run-1", `base:${HEAD}`, "base_verified", HEAD, `Checkout verified clean and level with origin/main at ${HEAD}`);
+		prereq("run-1", "job:job-1", "job_result", HEAD, "Background job job-1 ended succeeded (exit code 0)", 2000);
+		prereq("run-1", "job:job-0", "job_result", null, "Background job job-0 ended failed", 1500);
+		await run(params({ loopRunId: "run-1" })); // a new invocation: nothing carried in memory
+		const got = decided[0].goal.prerequisites ?? [];
+		expect(got.map((r) => [r.kind, r.state])).toEqual([["base_verified", "current"], ["job_result", "unbound"], ["job_result", "current"]]);
+		const prompt = systemPromptBlocks(decided[0].goal as CodingGoal).map((b) => b.text).join("");
+		expect(prompt).toContain("Background job job-1 ended succeeded (exit code 0)");
+		expect(prompt).toContain("still holds for the checkout verified now");
+		expect(prompt).toContain("not tied to any checkout state");
+	});
+
+	it("UPSTREAM MOVED: a receipt from an earlier head is STALE, and an answer given on that head is asked again", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing"), HEAD);
+		prereq("run-1", "job:job-1", "job_result", HEAD, "Background job job-1 ended succeeded");
+		movedTo("bbbbbbbb1");
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "No" });
+		decisions = [ask(Q, deploy("billing")), { finish: { status: "done", detail: "ok" } }];
+		await run(params({ loopRunId: "run-1" }));
+		expect(decided[0].goal.verifiedBase?.head).toBe("bbbbbbbb");
+		expect(decided[0].goal.prerequisites?.find((r) => r.kind === "job_result")?.state).toBe("stale");
+		expect(systemPromptBlocks(decided[0].goal as CodingGoal).map((b) => b.text).join("")).toContain("the checkout has moved since");
+		expect(asked()).toBe(2); // the identical bound question was asked again, not answered from the old head
+		expect(needsInputEvents()).toBe(1);
+	});
+
+	it("DIRTY CHECKOUT: nothing is verified, nothing is called current, the pull rule stands, and a bound answer is asked again", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing"));
+		prereq("run-1", "job:job-1", "job_result", HEAD, "Background job job-1 ended succeeded");
+		dirtyTree();
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "No" });
+		decisions = [ask(Q, deploy("billing")), { finish: { status: "done", detail: "ok" } }];
+		await run(params({ loopRunId: "run-1" }));
+		expect(decided[0].goal.verifiedBase).toBeUndefined();
+		expect(decided[0].goal.prerequisites?.every((r) => r.state !== "current")).toBe(true);
+		const prompt = systemPromptBlocks(decided[0].goal as CodingGoal).map((b) => b.text).join("");
+		expect(prompt).not.toContain("Start-up is done");
+		expect(prompt).toContain("FIRST STEP, before any change");
+		expect(asked()).toBe(2);
+		expect(needsInputEvents()).toBe(1);
+	});
+
+	it("a receipt is never made from nothing: a run with no platform-verified facts carries none", async () => {
+		dirtyTree();
+		await run(params({ loopRunId: "run-1" }));
+		expect(rows("SELECT * FROM run_prerequisites")).toEqual([]);
+		expect(decided[0].goal.prerequisites).toBeUndefined();
+	});
+
+	it("a no-field input is never answered from an earlier answer, however exactly it matches", async () => {
+		answered("q-old", "a value", [], "use the staging key", deploy("billing"));
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "use the production key" });
+		decisions = [{ needsInput: { field: "", why: "", options: [] } }, { finish: { status: "done", detail: "ok" } }];
+		await run(params({ loopRunId: "run-1" }));
+		expect(asked()).toBe(2);
+		expect(decided[1].goal.userHint).toContain("use the production key");
 	});
 
 	it("a needs_input with NO field name still delivers the owner's answer, verbatim", async () => {

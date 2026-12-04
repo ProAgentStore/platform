@@ -17,9 +17,11 @@ let env: Env;
 const scope = { instanceId: "i1", userId: "u1", sessionId: "s1", runId: "run-1" };
 const ctx = { ...scope, repoId: "r1", runStartedAt: 0 };
 const YES_NO = ["Yes", "No"];
+/** The checkout head the platform had verified when the question was asked (#1389). */
+const BASE = "aaaaaaaa";
 const deploy = (target: string, environment = "production", extra: Partial<AskBinding> = {}): AskBinding => ({ action: "deploy", target, environment, ...extra });
 
-function question(id: string, q: string, over: { options?: string[]; answer?: string | null; applied?: boolean; at?: number; run?: string; repo?: string; issue?: number; session?: string; binding?: AskBinding | null; by?: "human" | "brain" } = {}): void {
+function question(id: string, q: string, over: { options?: string[]; answer?: string | null; applied?: boolean; at?: number; run?: string; repo?: string; issue?: number; session?: string; binding?: AskBinding | null; by?: "human" | "brain"; base?: string | null } = {}): void {
 	const answered = over.answer === undefined ? "Yes" : over.answer;
 	d1.sqlite
 		.prepare(
@@ -39,10 +41,10 @@ function question(id: string, q: string, over: { options?: string[]; answer?: st
 			over.repo ?? null,
 			over.issue ?? null,
 			answered === null ? null : (over.by ?? "human"),
-			canonicalBinding(over.binding === undefined ? null : over.binding),
+			canonicalBinding(over.binding === undefined ? null : over.binding, over.base === undefined ? BASE : over.base),
 		);
 }
-const ask = (q: string, binding: AskBinding | null, options: string[] = YES_NO) => ({ question: q, options, binding });
+const ask = (q: string, binding: AskBinding | null, options: string[] = YES_NO, base: string | null = BASE) => ({ question: q, options, binding, base });
 const steer = (at: number) => d1.exec(`INSERT INTO coding_session_directives (id, session_id, instance_id, user_id, run_id, kind, delivery, content, created_at) VALUES ('dir-${at}', 's1', 'i1', 'u1', 'run-1', 'steer', 'delivered', 'Hold off on deploys until I say', ${at})`);
 const reused = (r: Awaited<ReturnType<typeof findBoundAnswer>>) => ("answer" in r ? r.answer.id : (r as { reason: string }).reason);
 
@@ -148,6 +150,30 @@ describe("likeness alone never skips a prompt", () => {
 	it("an earlier question with NO binding is never reused, even for an identical bound question", async () => {
 		question("q1", "Deploy billing to production?", { binding: null });
 		expect(reused(await findBoundAnswer(env, scope, ask("Deploy billing to production?", deploy("billing"))))).toBe("no_match");
+	});
+});
+
+describe("an answer is for the checkout it was given on (#1389)", () => {
+	const q = "Deploy billing to production?";
+	it("the same question on the SAME verified head is reused", async () => {
+		question("q1", q, { binding: deploy("billing"), base: "aaaaaaaa" });
+		expect(reused(await findBoundAnswer(env, scope, ask(q, deploy("billing"), YES_NO, "aaaaaaaa")))).toBe("q1");
+	});
+	it("a MOVED checkout (a different head) asks again, even for the identical bound question", async () => {
+		question("q1", q, { binding: deploy("billing"), base: "aaaaaaaa" });
+		expect(reused(await findBoundAnswer(env, scope, ask(q, deploy("billing"), YES_NO, "bbbbbbbb")))).toBe("no_match");
+	});
+	it("with NO verified checkout now (dirty, behind, unreadable) nothing is reused, however exact the match", async () => {
+		question("q1", q, { binding: deploy("billing"), base: "aaaaaaaa" });
+		for (const none of [null, "", "  "]) expect(reused(await findBoundAnswer(env, scope, ask(q, deploy("billing"), YES_NO, none)))).toBe("base_unverified");
+	});
+	it("an answer that was given with NO verified checkout is never reused, even once one is verified", async () => {
+		question("q1", q, { binding: deploy("billing"), base: null });
+		expect(reused(await findBoundAnswer(env, scope, ask(q, deploy("billing"))))).toBe("no_match");
+	});
+	it("a question with no text (a no-field input) is never matched, whatever else matches", async () => {
+		question("q1", "", { binding: deploy("billing") });
+		for (const blank of ["", "   ", "\n"]) expect(reused(await findBoundAnswer(env, scope, ask(blank, deploy("billing"))))).toBe("no_question");
 	});
 });
 

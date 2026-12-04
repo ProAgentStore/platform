@@ -133,10 +133,11 @@ export function askBinding(raw: unknown): AskBinding | null {
 }
 
 /** One binding as one string: the same binding is the same string, whatever order the fields were written in and however they were cased or spaced. */
-export function canonicalBinding(b: AskBinding | null | undefined): string | null {
+export function canonicalBinding(b: AskBinding | null | undefined, base?: string | null): string | null {
 	if (!b) return null;
 	const n = (v: string | undefined): string => (v ?? "").toLowerCase().replace(/\s+/g, " ").trim();
-	return JSON.stringify({ action: n(b.action), environment: n(b.environment), scope: n(b.scope), target: n(b.target) });
+	// `base` is the checkout head the platform had verified when the question was asked (#1389): an answer is the owner's answer to THIS action on THIS base.
+	return JSON.stringify({ action: n(b.action), base: n(base ?? ""), environment: n(b.environment), scope: n(b.scope), target: n(b.target) });
 }
 
 /** An `ask_owner` as the loop parks it (#960): `field` is the question; the rest is what the owner answers from. */

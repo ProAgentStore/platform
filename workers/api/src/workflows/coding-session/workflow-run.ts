@@ -30,6 +30,7 @@ import { startSessionOnRunnerConn } from "../../lib/coding-session-relaunch.js";
 import { resolvePause, runSucceeded, stopReasonFor, } from "../../lib/coding-pause.js";
 import { awaitEngineIdle, durableIdleDeps, idleWaitIsDurable, } from "../../lib/coding-idle-poll.js";
 import { pendingCodingResumeNote } from "../../lib/coding-resume-note.js";
+import { type EvaluatedPrerequisite, evaluatePrerequisites, loadPrerequisites, recordPrerequisite, type VerifiedBase, verifiedBaseFrom } from "../../lib/run-prerequisites.js";
 import { accountTimeZone } from "../../lib/account-timezone.js";
 import type { EngineWaitState } from "../../lib/coding-wait.js";
 import { describeRepoState, readRepoWorkingState, type RepoWorkingState } from "../../lib/repo-state.js";
@@ -814,8 +815,20 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 					if (event.payload.loopRunId) await markRunPreflightBlocked(env, event.payload.loopRunId);
 				}
 			}
-			return gate;
-		})) as SyncGateOutcome;
+			// What the platform itself verified, kept and restored (#1389), inside this existing step so no durable step name moves. The base counts only when
+			// the platform's own start-of-run read found the checkout clean, on its branch and level with its upstream; the receipts are read back from this
+			// run's own records and judged against it. A replay returns what this step returned, and a run that predates it has no `carry` and is unchanged.
+			const runIdForReceipts = event.payload.loopRunId;
+			const base = !repair && !gate.blocked ? verifiedBaseFrom(syncAtStart, repoState, branch ?? null, Date.now()) : null;
+			let receipts: EvaluatedPrerequisite[] = [];
+			if (runIdForReceipts && !repair && !gate.blocked) {
+				if (base) await recordPrerequisite(env, { runId: runIdForReceipts, key: `base:${base.head}`, kind: "base_verified", head: base.head, summary: `Checkout verified clean and level with ${base.upstream} at ${base.head}`, ref: null });
+				receipts = evaluatePrerequisites((await loadPrerequisites(env, runIdForReceipts)) ?? [], base);
+			}
+			return { ...gate, carry: { base, receipts } };
+		})) as SyncGateOutcome & { carry?: { base: VerifiedBase | null; receipts: EvaluatedPrerequisite[] } };
+		if (syncGate.carry?.base) goal.verifiedBase = syncGate.carry.base;
+		if (syncGate.carry?.receipts.length) goal.prerequisites = syncGate.carry.receipts;
 		if (syncGate.blocked) result = { outcome: "failed", detail: syncGate.message, steps: 0 };
 		// A run the PLATFORM cut off leaves its work on the record and its PLAN nowhere (#523):
 		// `runCodingLoop`'s action log is a function-local array, so it dies with the invocation

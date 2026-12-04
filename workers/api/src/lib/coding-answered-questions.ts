@@ -104,7 +104,7 @@ async function ownerSpokeSince(env: Pick<Env, "DB">, s: Scope, at: number): Prom
 }
 
 /** Why an earlier answer was not reused, for the run's trace. Never carries the answer or the question text. */
-export type NotReused = "unbound" | "no_match" | "not_applied" | "not_human" | "superseded" | "unreadable";
+export type NotReused = "unbound" | "no_question" | "base_unverified" | "no_match" | "not_applied" | "not_human" | "superseded" | "unreadable";
 
 /**
  * The earlier answer that stands in for THIS question, or the reason none does. The only way an answer is reused as authority: see the header.
@@ -113,10 +113,13 @@ export type NotReused = "unbound" | "no_match" | "not_applied" | "not_human" | "
 export async function findBoundAnswer(
 	env: Pick<Env, "DB">,
 	s: Scope,
-	ask: { question: string; options: readonly string[]; binding: AskBinding | null | undefined },
+	ask: { question: string; options: readonly string[]; binding: AskBinding | null | undefined; /** The checkout head the platform has verified now (#1389). Absent or empty: nothing can be reused. */ base?: string | null },
 ): Promise<{ answer: AnsweredQuestion } | { reason: NotReused }> {
-	const bound = canonicalBinding(ask.binding);
+	const bound = canonicalBinding(ask.binding, ask.base);
 	if (!bound) return { reason: "unbound" };
+	// An answer was given about an action on a checkout state. With no verified state now — dirty, behind, unreadable — it cannot be shown to still apply.
+	if (!ask.base?.trim()) return { reason: "base_unverified" };
+	if (!questionIdentity(ask.question)) return { reason: "no_question" };
 	const answered = await loadAnsweredQuestions(env, s);
 	if (!answered) return { reason: "unreadable" };
 	const identity = questionIdentity(ask.question);

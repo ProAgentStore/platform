@@ -17,6 +17,7 @@ import { clockLine } from "./coding-wait.js";
 import type { UsageContext } from "./usage.js";
 import type { Env } from "../types.js";
 import { ownerDirectivesBlock } from "./coding-owner-directives.js";
+import { carriedFactsBlock } from "./run-prerequisites.js";
 import { activeConstraints, constraintSources, constraintsBlock } from "./coding-scope-constraints.js";
 import type { CapSummary, CodingDecision, CodingGoal, CodingPaneSnapshot } from "./coding-loop-types.js";
 
@@ -296,6 +297,9 @@ export function systemPromptBlocks(goal: CodingGoal): SystemPromptBlock[] {
 	// Attributed to the PLATFORM, never folded into `userHint` — see CodingGoal.resumeNote.
 	if (goal.resumeNote) round.push(`\n${goal.resumeNote}`);
 	if (goal.userHint) round.push(`\nThe user just told you: ${goal.userHint}`);
+	// What the platform itself verified in earlier rounds or starts (#1389): said as facts with their limits, so a resume is not a step zero.
+	const carried = carriedFactsBlock(goal.verifiedBase ?? null, goal.prerequisites ?? []);
+	if (carried) round.push(carried);
 	// Every round, not one (#1015): the owner's latest words outrank the objective for the whole run.
 	if (goal.ownerDirectives?.length) round.push(ownerDirectivesBlock(goal.ownerDirectives));
 	const binding = constraintsBlock(goal.scopeConstraints ?? activeConstraints(constraintSources(goal)));
@@ -321,7 +325,7 @@ export async function decideCodingAction(
 	const system = systemPromptBlocks(params.goal);
 	const steps = params.actionLog.length ? params.actionLog.map((a, i) => `${i + 1}. ${a}`).join("\n") : "(none yet)";
 	const terminal = renderPaneForPilot(params.snapshot.pane, undefined, params.snapshot.paneChars);
-	const userMsg = pilotUserBlocks({ actionLog: params.actionLog, clock: clockLine(Date.now(), params.goal.timeZone), runState: params.snapshot.runState, terminal });
+	const userMsg = pilotUserBlocks({ actionLog: params.actionLog, clock: clockLine(Date.now(), params.goal.timeZone), runState: params.snapshot.runState, terminal, carried: carriedFactsBlock(params.goal.verifiedBase ?? null, params.goal.prerequisites ?? []) !== null });
 
 	const res = await runPilotInference(env, userId, params.goal.pilotModel ?? DEFAULT_PILOT_MODEL, {
 		messages: [
@@ -433,7 +437,7 @@ async function decideCapSummary(
  * clock is still per decision rather than per run (#541): a run that parks for an hour must convert the
  * CLI's stated local reset time against the time it is NOW.
  */
-export function pilotUserBlocks(input: { actionLog: readonly string[]; clock: string; runState: string; terminal: string }): SystemPromptBlock[] {
+export function pilotUserBlocks(input: { actionLog: readonly string[]; clock: string; runState: string; terminal: string; carried?: boolean }): SystemPromptBlock[] {
 	const tail = [
 		input.clock,
 		`\nTERMINAL (run-state: ${input.runState}):`,
@@ -441,7 +445,8 @@ export function pilotUserBlocks(input: { actionLog: readonly string[]; clock: st
 		input.terminal,
 		"\nDecide the next move toward the objective. Call exactly one tool.",
 	].join("\n");
-	if (!input.actionLog.length) return [{ text: `Steps so far:\n(none yet)\n${tail}`, label: "turn" }];
+	// A new round starts a fresh step log; when the platform holds verified facts from earlier ones they are in the run context, and this says so.
+	if (!input.actionLog.length) return [{ text: `Steps so far:\n(none yet)${input.carried ? "\n(This round has taken no step yet. Facts the platform verified earlier in this run are listed under VERIFIED BY THE PLATFORM above.)" : ""}\n${tail}`, label: "turn" }];
 	const steps = input.actionLog.map((a, i): SystemPromptBlock => ({ text: `${i === 0 ? "Steps so far:\n" : "\n"}${i + 1}. ${a}`, label: "step" }));
 	steps[steps.length - 1] = { ...steps[steps.length - 1], cache: true, ttl: "1h" };
 	return [...steps, { text: `\n${tail}`, label: "turn" }];

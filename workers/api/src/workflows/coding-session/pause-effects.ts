@@ -15,6 +15,7 @@ import { markAnswerApplied } from "../../lib/coder-question-store.js";
 import { codingPauseStatus } from "../../lib/coding-answer.js";
 import { backgroundJobEventType, checkJobAliveWithRunner, type JobAlive, type JobTerminalResult } from "../../lib/background-job-park.js";
 import { bindJob, type JobBinding, readRunnerJobs, type RunnerJob, type RunnerJobsView } from "../../lib/background-job-bind.js";
+import { recordPrerequisite } from "../../lib/run-prerequisites.js";
 import { JOB_SUMMARY_MAX, markJobDelivered, readJobTerminal, registerJob, writeJobResult } from "../../lib/background-job-store.js";
 import { answerEventType, recordParkedWorkflow, recordParkMachine, releaseCheckout, resumeFromPark } from "../../lib/coding-park.js";
 import { askAnnouncement, whyBeyond } from "../../lib/coding-ask.js";
@@ -231,7 +232,7 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 				// A question already answered is not asked again ONLY when it is the identical question, bound to the identical action and target, answered by
 				// a person, applied and not superseded (#1389). Anything else — likeness, a missing or different binding, an unreadable store — asks the owner,
 				// with the earlier answer still in the prompt as context. Inside this step, so a replay returns what was decided then.
-				const found = await findBoundAnswer(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, issue: ask.issue ? { repo: ask.issue.repo, number: ask.issue.number } : null }, { question: askAnnouncement(ask), options: ask.options, binding: ask.binding })
+				const found = await findBoundAnswer(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, issue: ask.issue ? { repo: ask.issue.repo, number: ask.issue.number } : null }, { question: askAnnouncement(ask), options: ask.options, binding: ask.binding, base: goal.verifiedBase?.head ?? null })
 					.catch(() => ({ reason: "unreadable" as const }));
 				if ("answer" in found) {
 					const prior = found.answer;
@@ -252,7 +253,7 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 				if (loopRunId) await recordLiveness(env, loopRunId, Date.now(), { reason: "decision", ask });
 				// #1025: the question, durably — posted on the issue, timed by the minute sweep. Inside
 				// the step, so a replay returns the journalled wait instead of capturing it twice.
-				const captured = await captureAndAnnounceQuestion(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, taskId: ask.taskId, question: askAnnouncement(ask), options: ask.options, why: whyBeyond(askAnnouncement(ask), ask.why), scopeBinding: canonicalBinding(ask.binding) }).catch(() => null);
+				const captured = await captureAndAnnounceQuestion(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, taskId: ask.taskId, question: askAnnouncement(ask), options: ask.options, why: whyBeyond(askAnnouncement(ask), ask.why), scopeBinding: canonicalBinding(ask.binding, goal.verifiedBase?.head ?? null) }).catch(() => null);
 				return captured ? { waitMs: captured.waitMs, humanMs: captured.humanMs, brain: captured.waitMs > HUMAN_ONLY_WAIT_MS, questionId: captured.question.id } : null;
 			}).then((w) => {
 				parkedQuestionId = (w as { questionId?: string } | null)?.questionId ?? null; // journalled, so a replay knows the row too
@@ -365,7 +366,17 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 								return (await terminalOf(jobId)) ?? ({ alive: "unknown" } satisfies JobAlive);
 							}) as Promise<JobAlive>,
 						// One resume claims the result; a replay reads back the journalled answer, so it is handed over once.
-						deliver: (jobId, k) => runRetry(`jdeliver-${round}-${k}`, () => markJobDelivered(env, loopRunId, jobId, Date.now())) as Promise<boolean>,
+						deliver: (jobId, k) =>
+							runRetry(`jdeliver-${round}-${k}`, async () => {
+								const delivered = await markJobDelivered(env, loopRunId, jobId, Date.now());
+								// The platform's own record of how the job ended, kept so a resumed run knows it (#1389). Bound to the checkout head verified at
+								// this start when there was one; a receipt with no head is shown as a fact that it happened, never as still holding.
+								if (delivered) {
+									const t = await readJobTerminal(env, loopRunId, jobId).catch(() => null);
+									if (t) await recordPrerequisite(env, { runId: loopRunId, key: `job:${jobId}`, kind: "job_result", head: goal.verifiedBase?.head ?? null, summary: `Background job ${jobId} ended ${t.outcome}${typeof t.exitCode === "number" ? ` (exit code ${t.exitCode})` : ""}`, ref: jobId });
+								}
+								return delivered;
+							}) as Promise<boolean>,
 						end: (k) =>
 							runRetry(`junpark-${round}-${k}`, async () => {
 								await recordLiveness(env, loopRunId, Date.now(), null);
