@@ -33,24 +33,24 @@ it("rejects cross-owner, instance, subject and cursor before contacting a runner
  await expect(listBrowserCalls(env(),{...target,subjectId:"run-2"},page.nextCursor!)).rejects.toThrow("cursor");
 });
 it("reports old209 relay refusal and unsupported state, preserving retained errors",async()=>{
- await refreshBrowserEvidence(env(),target,fetcher());
- await refreshBrowserEvidence(env(),target,async path=>new Response(null,{status:path==="/browser-calls"?403:404}));
+ await refreshBrowserEvidence(env(),target,fetcher(),1000);
+ await refreshBrowserEvidence(env(),target,async path=>new Response(null,{status:path==="/browser-calls"?403:404}),2000);
  const out=await listBrowserCalls(env(),target);expect(out.coverage.status).toBe("refused");expect(out.calls).toHaveLength(1);
  const snapshot=await readBrowserState(env(),target,true);expect(snapshot).toMatchObject({availability:"unsupported",freshness:"retained",snapshot:{current:false,state:{selection:"different"}}});
 });
 it("follows native pages, tracks drops and restart epochs without losing old calls",async()=>{
  const cursors:number[]=[];
- await refreshBrowserEvidence(env(),target,async(path,body)=>{if(path==="/browser-state")return Response.json(state);cursors.push(Number(body.afterSeq));return Response.json({epoch:"e1",calls:[call(Number(body.afterSeq)+1)],lastSeq:Number(body.afterSeq)+1,dropped:3,hasMore:body.afterSeq===0});});
+ await refreshBrowserEvidence(env(),target,async(path,body)=>{if(path==="/browser-state")return Response.json(state);cursors.push(Number(body.afterSeq));return Response.json({epoch:"e1",calls:[call(Number(body.afterSeq)+1)],lastSeq:Number(body.afterSeq)+1,dropped:3,hasMore:body.afterSeq===0});},1000);
  expect(cursors).toEqual([0,1]);
- await refreshBrowserEvidence(env(),target,fetcher([call(1,"new-process")],"e2"));
+ await refreshBrowserEvidence(env(),target,fetcher([call(1,"new-process")],"e2"),2000);
  const out=await listBrowserCalls(env(),target);expect(out.calls).toHaveLength(3);expect(out.coverage).toMatchObject({restartObserved:true,epoch:"e2",priorEpochDropped:3});
 });
 it("marks legacy epoch uncertainty, malformed records and failed refreshes honestly",async()=>{
- await refreshBrowserEvidence(env(),target,fetcher([call(1),{...call(2),subject:{kind:"local_browser_run",id:"someone-else"}}],undefined));
+ await refreshBrowserEvidence(env(),target,fetcher([call(1),{...call(2),subject:{kind:"local_browser_run",id:"someone-else"}}],undefined),1000);
  // Deliberately omit epoch, as CLI209 does.
- await refreshBrowserEvidence(env(),target,async path=>path==="/browser-state"?new Response(null,{status:404}):Response.json({calls:[call(1)],lastSeq:1,dropped:0}));
+ await refreshBrowserEvidence(env(),target,async path=>path==="/browser-state"?new Response(null,{status:404}):Response.json({calls:[call(1)],lastSeq:1,dropped:0}),2000);
  expect((await listBrowserCalls(env(),target)).coverage).toMatchObject({legacyEpochUnknown:true,status:"partial",invalidRecords:1});
- await refreshBrowserEvidence(env(),target,async()=>{throw Error("offline");});
+ await refreshBrowserEvidence(env(),target,async()=>{throw Error("offline");},3000);
  expect((await listBrowserCalls(env(),target))).toMatchObject({calls:[{callId:"c1"}],coverage:{status:"unavailable"}});
 });
 it("keeps cached state historical and sweeps retention",async()=>{
