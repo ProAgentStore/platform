@@ -4,6 +4,7 @@ import { HttpError } from "../lib/auth.js";
 import { resolveRunState } from "../lib/coding-run-state.js";
 import { listSessions } from "../lib/coding-store.js";
 import type { CodingSessionRecord } from "../lib/coding-types.js";
+import { decisionViews } from "../lib/coding-decision-view.js";
 import { budgetFeedEvent, loadTerminalSnapshots, loadTimelineEntry, loadTimelineFeed } from "../lib/coding-timeline.js";
 import { lastTerminalTargetOf, loadTerminalHistory } from "../lib/terminal-record.js";
 import { readInstanceConfig } from "./instances-apply.js";
@@ -127,6 +128,15 @@ export function registerFeedRoutes(codingRoutes: Hono<{ Bindings: Env }>): void 
 			if (!entry) throw new HttpError(404, `No event with seq ${seq} in this session`);
 			return c.json({ runId: run?.runId ?? null, sessionId: session.id, entry, chars: entry.content.length });
 		}
+		// `?decision_id=` — ONE coordinator decision, joined with its outcome, evidence and linked call (#1743): the Console's expanded detail and a
+		// reader who has an id from a page ask here. Same resolution and owner check as every arm of this route; another owner's id is a 404 above.
+		const decisionId = c.req.query("decision_id");
+		if (decisionId) {
+			if (decisionId.length > 200) throw new HttpError(400, "`decision_id` is not one this trace returned.");
+			const views = await decisionViews(c.env, { sessionId: session.id, userId: uid, events: [], runActive: session.status === "active", only: decisionId });
+			if (!views.length || (views[0].gaps.includes("decision_record_not_found") && !views[0].outcome)) throw new HttpError(404, "No decision with that id in this run");
+			return c.json({ runId: run?.runId ?? null, sessionId: session.id, decisions: views });
+		}
 		if (c.req.query("terminal") === "1") {
 			const page = await loadTerminalSnapshots(c.env, { sessionId: session.id, before: num("before"), limit: num("limit") });
 			return c.json({
@@ -156,6 +166,10 @@ export function registerFeedRoutes(codingRoutes: Hono<{ Bindings: Env }>): void 
 			throw new HttpError(400, err instanceof Error ? err.message : "Bad cursor");
 		}
 		const { runState, runnerConnected } = await readRunState(c.env, instanceId, uid, session);
+		// The decisions on THIS page, each joined with its outcome whichever page that is on (#1743). Absent when the page holds none.
+		const pageDecisions = feed.events.some((e) => e.type === "decision" || e.type === "decision_outcome")
+			? await decisionViews(c.env, { sessionId: session.id, userId: uid, events: feed.events, runActive: session.status === "active" })
+			: [];
 		return c.json({
 			runId: run?.runId ?? null,
 			sessionId: session.id,
@@ -165,6 +179,7 @@ export function registerFeedRoutes(codingRoutes: Hono<{ Bindings: Env }>): void 
 			runState,
 			runnerConnected,
 			...feed,
+			...(pageDecisions.length ? { decisions: pageDecisions } : {}),
 		});
 	});
 }

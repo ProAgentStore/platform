@@ -16068,6 +16068,8 @@ paths:
         - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 200 } }
         - { name: tool, in: query, description: Exact tool-name match., schema: { type: string, maxLength: 100 } }
         - { name: receipt, in: query, description: "Exact correlation: events that are this event id, or carry it as a whole value in input/result (runId, queueEntryId, session_id, task id). Applied per page; keep following nextCursor.", schema: { type: string, maxLength: 200 } }
+        - { name: request_id, in: query, description: "Events written by the MCP request with this JSON-RPC id. Ids restart in every session; pair with `session_id`. Exact; applied per page.", schema: { type: string, maxLength: 200 } }
+        - { name: api_request_id, in: query, description: "Events whose platform API calls carried this correlation id (`X-Request-Id`) — an event's `apiRequestId`, which is the id a coordinator decision's linked call names (#1743). Distinct from `request_id` (the JSON-RPC id). Exact; applied per page; your own ledger only.", schema: { type: string, maxLength: 200 } }
         - { name: cursor, in: query, description: The previous page's `nextCursor`. Omit for the newest page., schema: { type: string, maxLength: 2048 } }
       responses:
         "200":

@@ -237,6 +237,8 @@ export interface AuditFilter {
 	action?: string;
 	receipt?: string;
 	requestId?: string;
+	/** The API correlation id (`X-Request-Id`) the call's platform requests carried — an event's `apiRequestId`, NOT its JSON-RPC `requestId` (#1743). Exact. */
+	apiRequestId?: string;
 	mcpSessionId?: string;
 	since?: number;
 	until?: number;
@@ -255,7 +257,7 @@ export async function readAuditPage(
 		kv.list<AuditKeyMetadata>({ prefix, limit, ...(cursor ? { cursor } : {}) }),
 		readAuditCoverage(kv),
 	]);
-	const { tool, action, receipt, requestId, mcpSessionId, since, until } = filter;
+	const { tool, action, receipt, requestId, apiRequestId, mcpSessionId, since, until } = filter;
 	// The listing is newest-first, so the first key older than `since` ends the walk: nothing after it
 	// can match. `until` cannot skip ahead (KV lists only from a cursor), so newer pages come back
 	// filtered — possibly empty — with `nextCursor` still continuing.
@@ -291,6 +293,7 @@ export async function readAuditPage(
 			(!receipt || carriesReceipt(e, receipt)) &&
 			// The MCP request that wrote it (#1038) — exact; a request id repeats across sessions.
 			(!requestId || e.requestId === requestId) &&
+			(!apiRequestId || e.apiRequestId === apiRequestId) &&
 			(!mcpSessionId || e.mcpSessionId === mcpSessionId),
 	);
 	return {

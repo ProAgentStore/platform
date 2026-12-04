@@ -120,6 +120,14 @@ function cardAction(event: CodingRunEvent, context: Record<string, unknown>): { 
 		case "coding.run.blocked":
 		case "coding.run.input_unknown":
 			return { actionType: "blocker", status: "error" };
+		// A decision and what became of it (#1743): one line each on the card, joined by the decision id the viewer expands. `unconfirmed` is
+		// NOT success — it is shown as skipped, and the expanded view says why.
+		case "coding.run.decision":
+			return { actionType: "decision", status: "running" };
+		case "coding.run.decision_outcome": {
+			const state = String(context.state ?? "");
+			return { actionType: "decision", status: state === "failed" ? "error" : state === "unconfirmed" ? "skipped" : "ok" };
+		}
 		case "coding.run.end": {
 			const outcome = String(context.outcome ?? "");
 			return { actionType: "outcome", status: outcome === "done" ? "ok" : outcome === "cancelled" ? "skipped" : "error" };
@@ -175,6 +183,7 @@ export async function traceCodingRun(
 			summary: event === "coding.run.start" ? `Coding run started — ${message}` : message,
 			// A replayed workflow step must not log its start or end twice.
 			...(event === "coding.run.start" || event === "coding.run.end" ? { dedupeKey: `${runKey}:${event}` } : {}),
+			...(event === "coding.run.decision" || event === "coding.run.decision_outcome" ? { ref: `${ctx.sessionId}~${String(context.decisionId ?? "")}`, dedupeKey: `${runKey}:${event}:${String(context.decisionId ?? "")}` } : {}),
 		});
 	}
 }

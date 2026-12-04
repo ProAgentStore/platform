@@ -141,6 +141,22 @@ describe("MCP safety helpers", () => {
 		}
 	});
 
+	// #1743: a coordinator decision's linked call names the API correlation id the call's platform requests carried (`apiRequestId`). `api_request_id` finds it;
+	// `request_id` (the JSON-RPC id) keeps its meaning and never answers for it; and another account's event with the same id is never returned.
+	it("api_request_id finds a call by its API correlation id — distinct from the JSON-RPC request_id, scoped to the caller", async () => {
+		const kv = makeKv();
+		const mine: SafetyContext = { env: { OAUTH_KV: kv }, subject: "user-1", scopes: ["write"] };
+		const theirs: SafetyContext = { env: { OAUTH_KV: kv }, subject: "user-2", scopes: ["write"] };
+		await audit(mine, { tool: "answer_instance_input", action: "completed", requestId: 7, apiRequestId: "corr-1" });
+		await audit(mine, { tool: "answer_instance_input", action: "failed", requestId: "corr-1", apiRequestId: "corr-9" });
+		await audit(theirs, { tool: "answer_instance_input", action: "completed", requestId: 7, apiRequestId: "corr-1" });
+		const byApi = (await listAuditEvents(mine, { apiRequestId: "corr-1" }))?.events ?? [];
+		expect(byApi.map((e) => [e.tool, e.action, e.apiRequestId])).toEqual([["answer_instance_input", "completed", "corr-1"]]);
+		const byRpc = (await listAuditEvents(mine, { requestId: "corr-1" }))?.events ?? [];
+		expect(byRpc.map((e) => e.apiRequestId)).toEqual(["corr-9"]);
+		expect((await listAuditEvents(mine, { apiRequestId: "none" }))?.events).toEqual([]);
+	});
+
 	it("redacts secrets in audit logs", async () => {
 		const ctx: SafetyContext = {
 			env: { OAUTH_KV: makeKv() },

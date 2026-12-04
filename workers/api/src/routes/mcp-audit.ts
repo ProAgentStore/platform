@@ -89,13 +89,14 @@ export function parseAuditPaging(query: Record<string, string | undefined>): Omi
 	const receipt = v("receipt");
 	const action = v("action");
 	const requestId = v("request_id");
+	const apiRequestId = v("api_request_id");
 	const mcpSessionId = v("session_id");
 	const since = parseAuditTime(query.since);
 	const until = parseAuditTime(query.until);
 	if ((cursor && cursor.length > 2048) || (tool && tool.length > 100) || (action && action.length > 100)) return null;
-	if ([receipt, requestId, mcpSessionId].some((x) => x && x.length > 200)) return null;
+	if ([receipt, requestId, apiRequestId, mcpSessionId].some((x) => x && x.length > 200)) return null;
 	if (since === null || until === null) return null;
-	return { cursor, tool, receipt, action, requestId, mcpSessionId, since, until };
+	return { cursor, tool, receipt, action, requestId, apiRequestId, mcpSessionId, since, until };
 }
 
 /** The 400 for a query `parseAuditPaging` refused. */

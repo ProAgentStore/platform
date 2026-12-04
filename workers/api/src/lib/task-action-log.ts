@@ -67,6 +67,8 @@ export interface ActionEntry {
 	artifacts: ActionArtifact[];
 	/** `action` for a written entry; the runner's own event type for one projected on read. */
 	source: string;
+	/** An id this entry points at (#1743): a coordinator decision's id, for the viewer that expands it. Id-shaped and bounded, never text. */
+	ref?: string;
 }
 
 export interface ActionInput {
@@ -86,6 +88,8 @@ export interface ActionInput {
 	 * nothing. For a write that a workflow replay or a repeated sync can repeat.
 	 */
 	dedupeKey?: string;
+	/** See {@link ActionEntry.ref}. */
+	ref?: string;
 }
 
 const MAX_SUMMARY = 500;
@@ -108,6 +112,9 @@ export function redactArtifacts(artifacts: readonly ActionArtifact[] | undefined
 	}
 	return out;
 }
+
+/** A ref is an id: letters, digits and `._:@~-`, bounded. Anything else is dropped, so a ref can never carry prose. */
+const refOf = (v: unknown): string | undefined => (typeof v === "string" && v.length <= 200 && /^[A-Za-z0-9._:@~-]+$/.test(v) ? v : undefined);
 
 let writeSeq = 0;
 
@@ -136,6 +143,7 @@ export async function writeActionEntry(env: Pick<Env, "DB">, input: ActionInput)
 		artifacts: redactArtifacts(input.artifacts),
 		ts: new Date(at).toISOString(),
 		...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
+		...(refOf(input.ref) ? { ref: refOf(input.ref) } : {}),
 	};
 	try {
 		await env.DB.prepare(
@@ -207,6 +215,7 @@ function toEntry(row: Row): ActionEntry | null {
 		status,
 		artifacts: redactArtifacts(Array.isArray(ev.artifacts) ? (ev.artifacts as ActionArtifact[]) : []),
 		source: ACTION_EVENT_TYPE,
+		...(refOf(ev.ref) ? { ref: refOf(ev.ref) } : {}),
 	};
 }
 

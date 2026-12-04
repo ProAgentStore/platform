@@ -1301,4 +1301,5 @@ export const SURFACE_LOCK: Record<string, string> = {
 	"0.1.232": "sha256:eb572f705e2aa4afb7f1005b43f7ddfcd186af745cc0ed6bd4f704144ff333c3", // #1703: grant_instance_discord_channel takes guild_id (a whole-server grant, new channels included) beside channel_id.
 	"0.1.233": "sha256:5e4deaf079a2ee1198a487a59d346ce79be8486794ee99449d0cd74b744e2a57", // #1717: coding_worktree_publish (owner-only, destructive): publish the isolated worktree of a run the owner ended by hand; coding_branches gains preview publish_worktree.
 	"0.1.234": "sha256:6a9dfa2ff37d8479c3f1df51400fdb090a4ed7baf6c12e38e10494d9a449a3f0", // #1731: coding_loop_start max_iterations defaults to 30 for coding agents (no client-side 10); get_instance_loop_limits describes effectiveDefault/resolvedDefault.
+	"0.1.235": "sha256:9a44f7db48cef5b2f7a20e7188ed8dc00b31f52a8a7bb635b36e9f7c131c0803", // #1743: mcp_audit_log takes api_request_id, the audit lookup by the API correlation id a coordinator decision's linked call names; request_id (the JSON-RPC id) is unchanged.
 };

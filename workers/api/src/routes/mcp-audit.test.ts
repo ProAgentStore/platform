@@ -611,6 +611,25 @@ describe("outcome, time and request filters (#1090)", () => {
 		expect((await readAll(app, env, "/v1/mcp-audit?request_id=7&session_id=sess-a")).ids).toEqual(["mid-ok"]);
 	});
 
+	it("api_request_id finds the call by the API correlation id its platform requests carried — distinct from request_id, scoped to the owner, paged (#1743)", async () => {
+		const f = seed();
+		// A call whose JSON-RPC id is "corr-1" is NOT the call whose API correlation id is "corr-1": the two filters never answer for each other.
+		writeLedger(f, "mine", base + 200_000, "answered", { tool: "answer_instance_input", action: "completed", requestId: "9", apiRequestId: "corr-1", input: { value: "RAW-ANSWER-TEXT" } });
+		writeLedger(f, "mine", base + 210_000, "answer-failed", { tool: "answer_instance_input", action: "failed", failureClass: "upstream_error", requestId: "10", apiRequestId: "corr-2" });
+		writeLedger(f, "mine", base + 220_000, "rpc-lookalike", { tool: "rename_instance", action: "completed", requestId: "corr-1", apiRequestId: "unrelated" });
+		writeLedger(f, "theirs", base + 230_000, "their-answer", { tool: "answer_instance_input", action: "completed", requestId: "9", apiRequestId: "corr-1" });
+		const { app, env } = testApp(f.kv);
+		expect((await readAll(app, env, "/v1/mcp-audit?api_request_id=corr-1")).ids).toEqual(["answered"]);
+		expect((await readAll(app, env, "/v1/mcp-audit?api_request_id=corr-2")).ids).toEqual(["answer-failed"]);
+		// The JSON-RPC filter keeps its meaning: it matches `requestId` only.
+		expect((await readAll(app, env, "/v1/mcp-audit?request_id=corr-1")).ids).toEqual(["rpc-lookalike"]);
+		expect((await readAll(app, env, "/v1/mcp-audit?request_id=7")).ids).toEqual(["mid-denied", "mid-ok"]);
+		// Another account's event with the same correlation id is never returned, and a page of one still pages.
+		expect((await readAll(app, env, "/v1/mcp-audit?api_request_id=corr-1&limit=1")).ids).toEqual(["answered"]);
+		expect((await readAll(app, env, "/v1/mcp-audit?api_request_id=none")).ids).toEqual([]);
+		expect((await getPage(app, env, `/v1/mcp-audit?api_request_id=${"x".repeat(201)}`)).status).toBe(400);
+	});
+
 	it("an unparseable time is a 400, never an unbounded walk", async () => {
 		const { app, env } = testApp(seed().kv);
 		for (const q of ["since=yesterday", "until=2026-13-45T99:00"]) {

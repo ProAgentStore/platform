@@ -11,13 +11,31 @@ Every significant decision the coding orchestrator makes leaves two append-only 
 Both also appear in the run trace as `coding.run.decision` and `coding.run.decision_outcome`. In the feed each row carries the parsed
 `decision` / `decisionOutcome` object, or `decisionMalformed: true` for a row that cannot be read.
 
-## Evidence
+## Reading them: one joined view, in the Console and in MCP
+
+`GET /v1/instances/:id/coding/timeline` (MCP `coding_loop_trace` and `coding_timeline`) returns, beside `events`, a `decisions[]` array for the decisions on the
+page: each decision joined with its outcome by `decisionId` — whichever page the outcome is on — and the same object for `?decision_id=` (one decision).
+The Console's run page shows the same decisions in its Action log: one line when a decision is made and one for its outcome, each with a "Decision details"
+toggle that opens that object by the same id (`ref` is `<sessionId>~<decisionId>`). Both read the owner's own data through the same owner check: another
+owner's instance is a 404.
+
+A joined decision has `state`: `running` (no outcome yet, run still going), `ok`, `failed`, `unconfirmed` (delivery could not be confirmed — not success),
+`handed_off`, or `outcome_missing` (the run ended with no outcome recorded — not success). `gaps[]` names, from a closed vocabulary, what the record cannot say:
+no outcome, no reason given, unknown evidence, an answer not in the prompt, no linkable MCP call, and always that the coordinator's own tool calls are not MCP calls.
+
+## Evidence and the linked MCP call
 
 Built from what the prompt is built from (the goal's own fields, the question store), not by searching the prompt text. Each item is `included`
 (in this decision's prompt), `not_in_prompt` (it exists on the run but this prompt does not carry it), `absent`, or `unknown` (could not be read).
 Kinds: `objective`, `standing_rules`, `owner_directives`, `scope_constraints`, `owner_answer`, `job_result`, `resume_note`.
-Items carry ids, counts, sizes and a 12-hex digest — never text. An owner answer also carries how it arrived (`via`) and the request id of the call
-that delivered it; look that up with `GET /v1/mcp-audit?request_id=…` (the audit holds its tool, duration and outcome — it is linked, not copied).
+Items carry ids, counts, sizes and a 12-hex digest — never text.
+
+An owner answer also carries how it arrived (`via`) and the **API correlation id** (`X-Request-Id`) of the call that delivered it. `linkedCalls[]` resolves it
+in the owner's own MCP audit by the event's `apiRequestId` — `mcp_audit_log api_request_id=…`, `GET /v1/mcp-audit?api_request_id=…` — and returns only the
+tool, outcome, time, duration, failure class and the event's JSON-RPC id (a different id, shown so the two are not confused): never its arguments or result.
+The JSON-RPC `request_id` filter is unchanged and does not answer for the correlation id. The lookup is bounded (a time window around the answer, three
+ledger pages); past it the link says `mcp_audit_window_not_reached`, not "not found". Only the call that delivered an owner's answer, and only when the
+owner answered through MCP, can be linked: the coordinator's own tool calls and the engine's are not MCP calls, and their record is the outcome's receipt.
 
 ## Never stored
 

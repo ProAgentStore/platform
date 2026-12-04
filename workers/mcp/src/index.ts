@@ -378,10 +378,11 @@ export class PagsMcp extends McpAgent<Env, unknown, Props> {
 				tool: z.string().min(1).max(100).optional().describe("Only events for this exact tool name. A filtered page may hold fewer than limit events; keep following nextCursor."),
 				receipt: z.string().min(1).max(200).optional().describe("Only events that ARE this event id or carry it as a whole value in input/result (a runId, queueEntryId, session_id, task id the call returned or acted on). Exact match; applied per page, so keep following nextCursor."),
 				request_id: z.coerce.string().min(1).max(200).optional().describe("Only events written by the MCP request with this JSON-RPC id (7 and \"7\" are the same). Ids restart in every session, so pair it with session_id. Exact match; applied per page."),
+				api_request_id: z.string().min(1).max(200).optional().describe("Only events whose platform API calls carried this correlation id — an event's `apiRequestId`, and the `requestId` a coordinator decision's linked call in coding_loop_trace names (#1743). Distinct from request_id, which is the JSON-RPC id. Exact match; applied per page, scoped to your own ledger."),
 				session_id: z.string().min(1).max(200).optional().describe("Only events written in this MCP session (the mcp-session-id header of the connection). Exact match; applied per page."),
 				...AUDIT_WINDOW_ARGS,
 			},
-			async ({ token, limit, cursor, tool, receipt, request_id, session_id, action, since, until }) => {
+			async ({ token, limit, cursor, tool, receipt, request_id, api_request_id, session_id, action, since, until }) => {
 				const sessionToken = this.token(token);
 				if (!sessionToken) return authRequired();
 				const denied = await requirePermission(this.safety(token), "read", "mcp_audit_log", { limit, cursor, tool, receipt });
@@ -393,7 +394,7 @@ export class PagsMcp extends McpAgent<Env, unknown, Props> {
 					const page = await fitFetchedPage({
 						limit: limit || 50,
 						key: "events",
-						fetch: async (n) => (await listAuditEvents(this.safety(token), { limit: n, cursor, tool, receipt, requestId: request_id, mcpSessionId: session_id, action, since: window.since, until: window.until })) ?? { unavailable: true },
+						fetch: async (n) => (await listAuditEvents(this.safety(token), { limit: n, cursor, tool, receipt, requestId: request_id, apiRequestId: api_request_id, mcpSessionId: session_id, action, since: window.since, until: window.until })) ?? { unavailable: true },
 					});
 					return page.startsWith('{"unavailable"') ? text("Error: the MCP audit ledger is unavailable on this connection (no audit store or no authenticated subject).") : text(page);
 				} catch (e) {

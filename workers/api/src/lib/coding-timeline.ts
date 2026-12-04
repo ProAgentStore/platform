@@ -496,6 +496,9 @@ export async function loadTimelineFeed(
 				if (parsed && typeof parsed === "object") {
 					if (entry.type === "decision") ev.decision = parsed;
 					else ev.decisionOutcome = parsed;
+					// The parsed record IS the row: carrying its JSON a second time as `content` only spends the page's byte budget (#1743).
+					ev.content = "";
+					delete ev.chars;
 				} else ev.decisionMalformed = true;
 			} catch {
 				ev.decisionMalformed = true;

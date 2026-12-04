@@ -33,6 +33,7 @@ import {
 	FEED_TERMINAL_CHARS,
 	loadTimelineFeed,
 } from "../lib/coding-timeline.js";
+import { recordDecision, recordDecisionOutcome } from "../lib/coding-decision-record.js";
 import { realSchemaD1, seedTenant, type RealSchemaD1 } from "../lib/d1-sqlite.js";
 import { signSession } from "../lib/session.js";
 import type { Env } from "../types.js";
@@ -508,5 +509,108 @@ describe("stored terminal snapshots say how old they are (#1018)", () => {
 
 	it("an empty history has no age to claim", () => {
 		expect(snapshotFreshness([], 1)).toMatchObject({ newestCapturedAt: null, ageMs: null });
+	});
+});
+
+describe("coordinator decisions on the feed (#1743)", () => {
+	const ctxFor = (sessionId: string) => ({ userId: UID, instanceId: INSTANCE, sessionId, runId: "run-d" });
+	const decide = async (sessionId: string, id: string, round: number, outcome?: { state: "ok" | "failed" | "unconfirmed"; receipt?: string }) => {
+		await recordDecision(env, ctxFor(sessionId), {
+			v: 1,
+			decisionId: id,
+			runId: "run-d",
+			round,
+			at: 1_780_000_000_000 + round,
+			action: "send_instruction",
+			reasonCode: "continue_work",
+			reason: `reason ${round}`,
+			reasonSource: "tool_reason",
+			evidence: [{ kind: "objective", state: "included", bytes: 10, digest: "abcdefabcdef" }],
+		});
+		if (outcome) await recordDecisionOutcome(env, ctxFor(sessionId), { v: 1, decisionId: id, at: 1_780_000_000_100 + round, ...outcome });
+	};
+	type Page = { events: Array<{ seq: number; type: string; content: string; decision?: { decisionId: string } }>; decisions?: Array<{ decisionId: string; state: string; outcome: { receipt?: string } | null; gaps: string[] }>; nextSeq: number; hasMore: boolean; oldestSeq?: number };
+
+	it("a page returns each decision JOINED with its outcome, and the parsed row does not carry its JSON twice", async () => {
+		seedSession("csess-d", "active", "2026-08-15 09:00:00");
+		await decide("csess-d", "d:run-d:s1-decide", 1, { state: "ok", receipt: "accepted" });
+		const res = await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-d`);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as Page;
+		expect(body.decisions?.map((d) => [d.decisionId, d.state, d.outcome?.receipt])).toEqual([["d:run-d:s1-decide", "ok", "accepted"]]);
+		const row = body.events.find((e) => e.type === "decision");
+		expect(row?.decision?.decisionId).toBe("d:run-d:s1-decide");
+		expect(row?.content).toBe("");
+	});
+
+	it("a decision with no outcome is `running` on a live session and `outcome_missing` on an ended one — never ok", async () => {
+		seedSession("csess-live", "active", "2026-08-15 09:00:00");
+		seedSession("csess-gone", "ended", "2026-08-15 08:00:00");
+		await decide("csess-live", "d:live", 1);
+		await decide("csess-gone", "d:gone", 1);
+		const live = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-live`)).json()) as Page;
+		const gone = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-gone`)).json()) as Page;
+		expect(live.decisions?.[0]).toMatchObject({ state: "running", outcome: null });
+		expect(gone.decisions?.[0]).toMatchObject({ state: "outcome_missing", outcome: null });
+		expect(gone.decisions?.[0].gaps).toContain("outcome_missing");
+	});
+
+	it("pages by `since` and `before` with the SAME decision ids, each joined, none repeated or skipped", async () => {
+		seedSession("csess-p", "active", "2026-08-15 09:00:00");
+		for (let r = 1; r <= 5; r++) await decide("csess-p", `d:p${r}`, r, { state: r === 3 ? "failed" : "ok", receipt: "accepted" });
+		const first = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-p&limit=4`)).json()) as Page;
+		const older = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-p&before=${first.oldestSeq}&limit=4`)).json()) as Page;
+		const fwd: string[] = [];
+		let since = 0;
+		for (let i = 0; i < 10; i++) {
+			const p = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-p&since=${since}&limit=3`)).json()) as Page;
+			fwd.push(...(p.decisions ?? []).map((d) => d.decisionId));
+			since = p.nextSeq;
+			if (!p.hasMore) break;
+		}
+		// Forward paging sees every decision, each at least once and every one with its outcome joined.
+		expect([...new Set(fwd)].sort()).toEqual(["d:p1", "d:p2", "d:p3", "d:p4", "d:p5"]);
+		// The newest page and the page before it agree on ids, and the failed one is visible as failed.
+		// A decision whose two rows straddle a page boundary shows on both pages — each time fully joined — but never twice on one page.
+		for (const page of [first, older]) expect(new Set((page.decisions ?? []).map((d) => d.decisionId)).size).toBe(page.decisions?.length ?? 0);
+		expect([...(older.decisions ?? []), ...(first.decisions ?? [])].every((d) => d.outcome !== null)).toBe(true);
+		expect([...(older.decisions ?? []), ...(first.decisions ?? [])].find((d) => d.decisionId === "d:p3")?.state).toBe("failed");
+		expect(first.decisions?.every((d) => d.outcome !== null)).toBe(true);
+	});
+
+	it("`decision_id` returns one decision, by the same id the page gave", async () => {
+		seedSession("csess-one", "active", "2026-08-15 09:00:00");
+		await decide("csess-one", "d:one", 1, { state: "unconfirmed", receipt: "unknown" });
+		await decide("csess-one", "d:two", 2, { state: "ok", receipt: "accepted" });
+		const res = await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-one&decision_id=${encodeURIComponent("d:one")}`);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as Page;
+		expect(body.decisions?.map((d) => [d.decisionId, d.state])).toEqual([["d:one", "unconfirmed"]]);
+	});
+
+	it("an unknown decision id is a 404, and an over-long one a 400", async () => {
+		seedSession("csess-x", "active", "2026-08-15 09:00:00");
+		expect((await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-x&decision_id=nope`)).status).toBe(404);
+		expect((await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-x&decision_id=${"x".repeat(300)}`)).status).toBe(400);
+	});
+
+	it("ANOTHER OWNER cannot read the decisions: the instance is not theirs, so every arm is a 404", async () => {
+		seedSession("csess-own", "active", "2026-08-15 09:00:00");
+		await decide("csess-own", "d:secret", 1, { state: "ok", receipt: "accepted" });
+		seedTenant(d1, { userId: "user-2", instanceIds: ["inst-2"] });
+		const token = await signSession("user-2", SECRET, { roles: ["user"] });
+		for (const q of ["session_id=csess-own", "session_id=csess-own&decision_id=d%3Asecret"]) {
+			const res = await app().fetch(new Request(`https://api.test/v1/instances/${INSTANCE}/coding/timeline?${q}`, { headers: { Authorization: `Bearer ${token}` } }), env);
+			expect(res.status).toBe(404);
+			expect(await res.text()).not.toContain("d:secret");
+		}
+	});
+
+	it("the same decision id reads the same in the feed and in the one-decision read", async () => {
+		seedSession("csess-same", "active", "2026-08-15 09:00:00");
+		await decide("csess-same", "d:same", 1, { state: "ok", receipt: "accepted" });
+		const page = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-same`)).json()) as Page;
+		const one = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-same&decision_id=d%3Asame`)).json()) as Page;
+		expect(one.decisions).toEqual(page.decisions);
 	});
 });
