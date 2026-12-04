@@ -23,7 +23,9 @@ describe("runDueParkWakes plan", () => {
 		if (!sweep) throw new Error("the sweep was not issued");
 		const plan = (d1.sqlite.prepare(`EXPLAIN QUERY PLAN ${sweep.sql}`).all() as Array<{ detail: string }>).map((r) => r.detail);
 		expect(plan).toContain("SCAN r USING INDEX idx_agent_loop_runs_parked");
-		expect(plan).toContain("SEARCH q EXISTS USING INDEX idx_coder_questions_run (run_id=?)");
+		// The questions are looked up by INDEX, never scanned. SQLite words that one step two ways by version: `SEARCH q EXISTS USING INDEX …`, or — newer
+		// builds — `SEARCH q USING INDEX …` under a `CORRELATED SCALAR SUBQUERY`. Either is the same index probe; the `SCAN` check below is what fails a scan.
+		expect(plan.filter((d) => d === "SEARCH q EXISTS USING INDEX idx_coder_questions_run (run_id=?)" || d === "SEARCH q USING INDEX idx_coder_questions_run (run_id=?)")).toHaveLength(1);
 		// #1689: the due runs are found first (materialized), and holders are asked about only for those.
 		expect(plan).toContain("MATERIALIZE due");
 		expect(plan.indexOf("MATERIALIZE due")).toBeLessThan(plan.findIndex((d) => d.includes("idx_coding_sessions_held")));
