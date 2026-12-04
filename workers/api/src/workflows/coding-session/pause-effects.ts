@@ -8,7 +8,8 @@
  * `workflow-step-names.test.ts`.
  */
 import type { WorkflowStep } from "cloudflare:workers";
-import { findAnsweredEquivalent } from "../../lib/coding-answered-questions.js";
+import { canonicalBinding } from "../../lib/coding-ask.js";
+import { findBoundAnswer } from "../../lib/coding-answered-questions.js";
 import { captureAndAnnounceQuestion, HUMAN_ONLY_WAIT_MS } from "../../lib/coder-question-sweep.js";
 import { markAnswerApplied } from "../../lib/coder-question-store.js";
 import { codingPauseStatus } from "../../lib/coding-answer.js";
@@ -227,11 +228,13 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 			// and the ticks of this park read `parkedAsk` to keep the question on the run.
 			parkedAsk = ask;
 			return runRetry(`ask-${round}`, async () => {
-				// A question this run (or its linked issue) already has an answer to is not asked again (#1389): the answer is marked applied (so it
-				// rides every later decision as a directive) and the park is skipped. Inside this step, so a replay returns what was decided then.
-				const prior = await findAnsweredEquivalent(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, issue: ask.issue ? { repo: ask.issue.repo, number: ask.issue.number } : null }, { question: askAnnouncement(ask), options: ask.options }).catch(() => null);
-				if (prior) {
-					await markAnswerApplied(env, prior.id, loopRunId ?? null).catch(() => false);
+				// A question already answered is not asked again ONLY when it is the identical question, bound to the identical action and target, answered by
+				// a person, applied and not superseded (#1389). Anything else — likeness, a missing or different binding, an unreadable store — asks the owner,
+				// with the earlier answer still in the prompt as context. Inside this step, so a replay returns what was decided then.
+				const found = await findBoundAnswer(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, issue: ask.issue ? { repo: ask.issue.repo, number: ask.issue.number } : null }, { question: askAnnouncement(ask), options: ask.options, binding: ask.binding })
+					.catch(() => ({ reason: "unreadable" as const }));
+				if ("answer" in found) {
+					const prior = found.answer;
 					return { duplicateOf: { questionId: prior.id, question: prior.question, answer: prior.answer, answeredAt: prior.answeredAt } };
 				}
 				const from = ask.options.length ? `from: ${ask.options.join(", ")}` : "";
@@ -249,7 +252,7 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 				if (loopRunId) await recordLiveness(env, loopRunId, Date.now(), { reason: "decision", ask });
 				// #1025: the question, durably — posted on the issue, timed by the minute sweep. Inside
 				// the step, so a replay returns the journalled wait instead of capturing it twice.
-				const captured = await captureAndAnnounceQuestion(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, taskId: ask.taskId, question: askAnnouncement(ask), options: ask.options, why: whyBeyond(askAnnouncement(ask), ask.why) }).catch(() => null);
+				const captured = await captureAndAnnounceQuestion(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, taskId: ask.taskId, question: askAnnouncement(ask), options: ask.options, why: whyBeyond(askAnnouncement(ask), ask.why), scopeBinding: canonicalBinding(ask.binding) }).catch(() => null);
 				return captured ? { waitMs: captured.waitMs, humanMs: captured.humanMs, brain: captured.waitMs > HUMAN_ONLY_WAIT_MS, questionId: captured.question.id } : null;
 			}).then((w) => {
 				parkedQuestionId = (w as { questionId?: string } | null)?.questionId ?? null; // journalled, so a replay knows the row too

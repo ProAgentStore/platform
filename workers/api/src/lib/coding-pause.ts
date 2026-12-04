@@ -33,7 +33,7 @@ import { type ProviderRetryPolicy, retrySchedule, sayWait } from "./provider-ret
 import type { LoopStopReason } from "./agent-loop.js";
 import { clipMarked } from "./clip-marked.js";
 import { fallBackToNextEngine, type SwitchEngine } from "./engine-fallback.js";
-import { ASK_QUESTION_FULL_MAX, type AskPart } from "./coding-ask.js";
+import { ASK_QUESTION_FULL_MAX, type AskBinding, type AskPart } from "./coding-ask.js";
 import type { CapSummary, CodingOutcome, CodingResult } from "./coding-loop.js";
 import { type DeepLink, deepLinkFor } from "./console-links.js";
 import { codingCardId } from "./coding-board.js";
@@ -125,7 +125,7 @@ export interface PauseDeps {
 	 * the run (what coding_loop_status, the fleet and the board read). Optional so a test or a caller
 	 * with nothing to publish to still pauses; the workflow always provides it.
 	 */
-	ask?: (ask: { question: string; options: string[]; why: string; field: string; taskId: string; fullQuestion?: string; parts?: AskPart[]; issue?: CodingQuestionIssue; issueStatus?: CodingQuestionSource["status"] }) => Promise<unknown>;
+	ask?: (ask: { question: string; options: string[]; why: string; field: string; taskId: string; fullQuestion?: string; parts?: AskPart[]; binding?: AskBinding; issue?: CodingQuestionIssue; issueStatus?: CodingQuestionSource["status"] }) => Promise<unknown>;
 	/**
 	 * The run's `questions` setting (#1385). Offered a real QUESTION (`needs_input`, never a stuck handoff, a sign-in or the spend ask) before
 	 * anything is announced or parked. `{ decided: true, note }`: the run took the most reversible option itself — the decision is recorded and
@@ -347,14 +347,14 @@ async function waitForHuman(deps: PauseDeps, input: { round: number; result: Cod
 	// A QUESTION is published as one (#960): its event on the card and its park on the run, before the
 	// pushes below point anyone at it. Best-effort for the same reason the card is — a lost event is a
 	// visibility bug; failing the pause is a work bug.
-	const asked = cardId && deps.ask ? await deps.ask({ question: label, options, why: reason === "needs_input" ? (result.detail ?? "") : "", field: result.fieldNeeded ?? label, taskId: cardId, ...(result.fullQuestion ? { fullQuestion: result.fullQuestion } : {}), ...(result.parts?.length ? { parts: result.parts } : {}), ...(issue ? { issue } : {}), issueStatus: source.status }).catch(() => undefined) : undefined;
+	const asked = cardId && deps.ask ? await deps.ask({ question: label, options, why: reason === "needs_input" ? (result.detail ?? "") : "", field: result.fieldNeeded ?? label, taskId: cardId, ...(result.fullQuestion ? { fullQuestion: result.fullQuestion } : {}), ...(result.parts?.length ? { parts: result.parts } : {}), ...(result.binding ? { binding: result.binding } : {}), ...(issue ? { issue } : {}), issueStatus: source.status }).catch(() => undefined) : undefined;
 	// Already answered (#1389): this question repeats one the run has an answer to, so nothing was published and nothing parks. The takeover
 	// opened above is closed, and the run continues with the answer it already has — said, not asked again.
 	const repeat = asDuplicateAnswer(asked);
 	if (repeat) {
 		await deps.endTakeover().catch(() => undefined);
-		await deps.trace?.("question_already_answered", `Not asked again: "${clipMarked(label, 160, { within: true })}" repeats a question the owner already answered (${repeat.questionId}).`, { attempt: 0, questionId: repeat.questionId });
-		return { resume: true, resumeNote: `You asked this already, and the owner answered it: "${clipMarked(repeat.question, 240, { within: true })}" → ${clipMarked(repeat.answer, 600, { within: true })}. Continue with that answer; do not ask it again.`, answerQuestionId: repeat.questionId };
+		await deps.trace?.("question_already_answered", `Not asked again: "${clipMarked(label, 160, { within: true })}" is the same question, for the same action and target, that the owner already answered (${repeat.questionId}).`, { attempt: 0, questionId: repeat.questionId });
+		return { resume: true, resumeNote: `You asked this exact question already, for the same action and target, and the owner answered it: "${clipMarked(repeat.question, 240, { within: true })}" → ${clipMarked(repeat.answer, 600, { within: true })}. Continue with that answer; it covers only this action and target.`, answerQuestionId: repeat.questionId };
 	}
 	const wait = asQuestionWait(asked);
 	const giveUpMs = Math.max(HANDOFF_GIVE_UP_MS, wait?.waitMs ?? 0);

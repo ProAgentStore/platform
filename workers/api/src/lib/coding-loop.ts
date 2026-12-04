@@ -1,4 +1,4 @@
-import type { AskPart } from "./coding-ask.js";
+import type { AskBinding, AskPart } from "./coding-ask.js";
 import { repeatCaution } from "./coding-repetition.js";
 import type { ResetHint } from "./coding-wait.js";
 import { engineSignInBlock, type EngineAuthPrompt } from "./engine-auth-prompt.js";
@@ -36,6 +36,8 @@ export interface CodingResult {
 	fullQuestion?: string;
 	/** On `needs_input` from `ask_owner` (#1129): one decision per part, each with its own options. */
 	parts?: AskPart[];
+	/** On `needs_input` from `ask_owner` (#1389): the action/target/scope the answer would be for. */
+	binding?: AskBinding;
 	/** On `waiting`: the reset instant the Engine named, unvalidated — the planner decides what it is worth. */
 	waitUntil?: string;
 	/** On `waiting_job` (#1736): the background job the run is parked on. */
@@ -199,8 +201,8 @@ export async function runCodingLoop(deps: CodingDeps, goal: CodingGoal, opts: { 
 		if (decision.needsInput) {
 			const options = decision.needsInput.options ?? [];
 			transcript.push(`needs_input: ${decision.needsInput.field}${options.length ? ` [${options.join(" | ")}]` : ""}`);
-			const { fullQuestion, parts } = decision.needsInput;
-			return { outcome: "needs_input", detail: decision.needsInput.why, fieldNeeded: decision.needsInput.field, ...(options.length ? { options } : {}), ...(fullQuestion ? { fullQuestion } : {}), ...(parts?.length ? { parts } : {}), steps: step, transcript };
+			const { fullQuestion, parts, binding } = decision.needsInput;
+			return { outcome: "needs_input", detail: decision.needsInput.why, fieldNeeded: decision.needsInput.field, ...(options.length ? { options } : {}), ...(fullQuestion ? { fullQuestion } : {}), ...(parts?.length ? { parts } : {}), ...(binding ? { binding } : {}), steps: step, transcript };
 		}
 		if (!decision.action) {
 			// No action and no terminal verdict → treat prose as a stuck signal — unless the last turn crashed (#1200).

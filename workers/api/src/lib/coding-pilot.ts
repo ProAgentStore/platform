@@ -116,6 +116,11 @@ export const CODING_TOOLS = [
 					},
 				},
 				why: { type: "string", description: "What depends on it — one line." },
+				binding: {
+					type: "object",
+					description: "What the owner's answer will be FOR: the `action` it permits and the `target` it applies to (e.g. action \"deploy\", target \"billing-service\"), plus the `environment` and any `scope` or version that changes its meaning. Give it whenever the answer is a permission or a choice about a specific thing. An answer is only ever reused for a later question with the identical text, options AND binding; without a binding it is never reused and you will be asked to ask again.",
+					properties: { action: { type: "string" }, target: { type: "string" }, environment: { type: "string" }, scope: { type: "string" } },
+				},
 			},
 			required: ["question"],
 		},

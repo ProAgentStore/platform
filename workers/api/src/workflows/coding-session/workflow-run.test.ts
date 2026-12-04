@@ -41,6 +41,7 @@ import { runCodingSessionWorkflow } from "./workflow-run.js";
 import type { CodingSessionParams } from "../coding-session-params.js";
 import type { CodingDecision, CodingGoal } from "../../lib/coding-loop.js";
 import { realSchemaD1, seedTenant, type RealSchemaD1 } from "../../lib/d1-sqlite.js";
+import { canonicalBinding } from "../../lib/coding-ask.js";
 import { ownerDirectivesBlock } from "../../lib/coding-owner-directives.js";
 import { setControllerAiSleepForTest } from "../../lib/controller-ai-recovery.js";
 import { UserAiProviderError } from "../../lib/user-ai.js";
@@ -1492,43 +1493,71 @@ describe("signalBackgroundJobDone: the producer sends only to a run parked on a 
 // Invariant: a job's result is RECORDED first and the run signalled second, so the record — not the signal — is what the run trusts. A result that
 // arrived before the park is found when it parks, a lost signal is found at the next check-in, a duplicate or stale report changes nothing, and the
 // result is handed to the model by exactly one resume. While parked the run spends no model turn and no iteration.
-describe("an answered question stays answered (#1389)", () => {
+describe("an answered question: reused only for the same bound question, kept as context otherwise (#1389)", () => {
 	const asked = () => one<{ n: number }>("SELECT COUNT(*) AS n FROM coder_questions").n;
 	const needsInputEvents = () => rows<{ id: string }>("SELECT id FROM instance_runtime_task_events WHERE type = 'agent.needs_input'").length;
-	const answered = (id: string, q: string, options: string[], answer: string) =>
+	const deploy = (target: string, environment = "production") => ({ action: "deploy", target, environment });
+	const answered = (id: string, q: string, options: string[], answer: string, binding: ReturnType<typeof deploy> | null) =>
 		d1.sqlite
-			.prepare(`INSERT INTO coder_questions (id, instance_id, user_id, session_id, run_id, question, options, state, asked_at, expires_at, answered_at, decision, applied_at, history) VALUES (?, 'i1', 'u1', 's1', 'run-1', ?, ?, 'answered_human', 1, 99, 5000, ?, 5001, '[]')`)
-			.run(id, q, JSON.stringify(options), answer);
+			.prepare(`INSERT INTO coder_questions (id, instance_id, user_id, session_id, run_id, question, options, state, asked_at, expires_at, answered_at, decision, applied_at, answered_by, scope_binding, history) VALUES (?, 'i1', 'u1', 's1', 'run-1', ?, ?, 'answered_human', 1, 99, 5000, ?, 5001, 'human', ?, '[]')`)
+			.run(id, q, JSON.stringify(options), answer, canonicalBinding(binding));
+	const Q = "Deploy billing to production?";
+	const ask = (field: string, binding: ReturnType<typeof deploy> | null, options = ["Yes", "No"]): CodingDecision => ({ needsInput: { field, why: "needs a go-ahead", options, ...(binding ? { binding } : {}) } });
 	beforeEach(() => seedLoopRun());
 
-	it("a REWORDED duplicate of an answered question is not asked again: nothing parks, nothing is published, the run continues with the answer", async () => {
-		answered("q-old", "Keep the old API or drop it?", ["keep it", "drop it"], "drop it");
-		decisions = [{ needsInput: { field: "Should we keep the old API or drop it?", why: "again", options: ["drop it", "keep it"] } }, { finish: { status: "done", detail: "ok" } }];
+	it("THE ORIGINAL RETRY: the identical question, bound to the identical action and target, is not asked again — nothing parks or is published", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing"));
+		decisions = [ask(Q, deploy("billing")), { finish: { status: "done", detail: "ok" } }];
 		const { result } = await run(params({ loopRunId: "run-1" }));
 		expect(result.outcome).toBe("done");
-		expect(asked()).toBe(1); // no second question row
-		expect(needsInputEvents()).toBe(0); // and none announced on the card
+		expect(asked()).toBe(1);
+		expect(needsInputEvents()).toBe(0);
 		expect(decided).toHaveLength(2);
-		expect(decided[1].goal.resumeNote).toContain("the owner answered it");
-		expect(decided[1].goal.resumeNote).toContain("drop it");
-		expect(decided[1].goal.resumeNote).toContain("do not ask it again");
-		// The answer is on the run's directives for this decision too — it does not depend on that one-round note.
+		expect(decided[1].goal.resumeNote).toContain("exact question already, for the same action and target");
 		expect(decided[1].goal.ownerDirectives?.some((d) => d.questionId === "q-old")).toBe(true);
 	});
 
-	it("a GENUINELY NEW question still parks, publishes and is answered; the earlier answer is still in the prompt", async () => {
-		answered("q-old", "Keep the old API or drop it?", ["keep it", "drop it"], "drop it");
-		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "postgres" });
-		decisions = [{ needsInput: { field: "Which database should we migrate to?", why: "needs a choice", options: ["postgres", "mysql"] } }, { finish: { status: "done", detail: "ok" } }];
+	it("the SAME words and Yes/No for a DIFFERENT target still ask the owner, and the earlier answer is only context", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing"));
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "No" });
+		decisions = [ask(Q, deploy("search")), { finish: { status: "done", detail: "ok" } }];
 		await run(params({ loopRunId: "run-1" }));
 		expect(asked()).toBe(2);
 		expect(needsInputEvents()).toBe(1);
-		expect(decided[1].goal.userHint).toContain("postgres");
-		expect(decided[1].goal.ownerDirectives?.some((d) => d.questionId === "q-old")).toBe(true);
+		expect(decided[1].goal.userHint).toContain("No");
+		const context = decided[1].goal.ownerDirectives?.find((d) => d.questionId === "q-old");
+		expect(context?.text).toContain("does not authorize a different action, target, environment or scope");
 	});
 
-	it("an answer given in round 1 is in the prompt of EVERY later decision, not only the next one", async () => {
-		answered("q-old", "Keep the old API or drop it?", ["keep it", "drop it"], "drop it");
+	it("a different ENVIRONMENT with the same question is asked", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing", "staging"));
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "No" });
+		decisions = [ask(Q, deploy("billing", "production")), { finish: { status: "done", detail: "ok" } }];
+		await run(params({ loopRunId: "run-1" }));
+		expect(asked()).toBe(2);
+		expect(needsInputEvents()).toBe(1);
+	});
+
+	it("a REWORDED question with the same binding is asked: wording likeness never skips a prompt", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing"));
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "Yes" });
+		decisions = [ask("Should we deploy billing to production?", deploy("billing")), { finish: { status: "done", detail: "ok" } }];
+		await run(params({ loopRunId: "run-1" }));
+		expect(asked()).toBe(2);
+		expect(needsInputEvents()).toBe(1);
+	});
+
+	it("a question with NO binding is asked even when it is word for word an answered one", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing"));
+		runner["/coding/takeover-status"] = () => ({ resolved: true, value: "Yes" });
+		decisions = [ask(Q, null), { finish: { status: "done", detail: "ok" } }];
+		await run(params({ loopRunId: "run-1" }));
+		expect(asked()).toBe(2);
+		expect(needsInputEvents()).toBe(1);
+	});
+
+	it("an answer given in round 1 is in the prompt of EVERY later decision, as context", async () => {
+		answered("q-old", Q, ["Yes", "No"], "Yes", deploy("billing"));
 		decisions = [{ action: { kind: "message", text: "one", author: "pilot" } }, { action: { kind: "message", text: "two", author: "pilot" } }, { finish: { status: "done", detail: "ok" } }];
 		await run(params({ loopRunId: "run-1" }));
 		expect(decided).toHaveLength(3);

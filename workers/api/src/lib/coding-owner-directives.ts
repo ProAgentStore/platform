@@ -9,8 +9,8 @@ export const DIRECTIVES_SHOWN = 10;
  * None of them changes whether it binds the Pilot: it binds from the moment the owner sent it.
  */
 export function directiveState(d: { delivery: string; processed: boolean }): string {
-	// An answer the run already applied (#1389) is not a message in flight: it is settled, and binds for the rest of the run.
-	if (d.delivery === "answer") return "an answer the owner already gave — settled; do not ask this again";
+	// An answer the run already applied (#1389) is not a message in flight. It is shown as context and never authorizes a different action or target.
+	if (d.delivery === "answer") return "an answer the owner gave to an earlier question — context for that question only, not a standing authorization";
 	if (d.processed) return "processed by the engine";
 	if (d.delivery === "queued") return "queued behind the engine's turn — not yet read by it";
 	if (d.delivery === "interrupting") return "sent, interrupting the engine's turn — not yet confirmed processed";

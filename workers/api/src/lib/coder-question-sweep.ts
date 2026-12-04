@@ -118,12 +118,12 @@ const repoIssue = (q: CoderQuestion) => (q.repo && q.issueNumber ? `${q.repo}#${
  */
 export async function captureAndAnnounceQuestion(
 	env: Env,
-	input: { instanceId: string; userId: string; sessionId: string; runId?: string | null; taskId?: string | null; question: string; options: string[]; why?: string | null },
+	input: { instanceId: string; userId: string; sessionId: string; runId?: string | null; taskId?: string | null; question: string; options: string[]; why?: string | null; scopeBinding?: string | null },
 	effects: Pick<CoderQuestionEffects, "postComment" | "audit"> = defaultEffects(env),
 ): Promise<{ question: CoderQuestion; waitMs: number; humanMs: number }> {
 	const brain = await readCoderBrain(env, input.instanceId, input.userId);
 	const waitMs = questionWaitMs(brain);
-	const isNew = !(await env.DB.prepare("SELECT 1 AS hit FROM coder_questions WHERE session_id = ?1 AND COALESCE(task_id,'') = ?2 AND question = ?3 AND state IN ('waiting_human','brain_deciding','escalated')").bind(input.sessionId, input.taskId ?? "", input.question).first());
+	const isNew = !(await env.DB.prepare("SELECT 1 AS hit FROM coder_questions WHERE session_id = ?1 AND COALESCE(task_id,'') = ?2 AND question = ?3 AND COALESCE(scope_binding, '') = ?4 AND state IN ('waiting_human','brain_deciding','escalated')").bind(input.sessionId, input.taskId ?? "", input.question, input.scopeBinding ?? "").first());
 	const q = await captureCoderQuestion(env, { ...input, waitMs });
 	const humanMs = brain?.enabled ? brain.humanTimeoutMinutes * 60_000 : waitMs;
 	if (isNew) {

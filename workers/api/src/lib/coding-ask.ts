@@ -105,6 +105,40 @@ export function askRawText(question: string, options: unknown, parts: unknown): 
 /** The same ask, for comparing: what cleaning does to text that LOST nothing (comma → semicolon, spaces). */
 export const askComparable = (raw: string): string => raw.replace(/,/g, ";").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
 
+/**
+ * What an owner's answer is FOR (#1389): the action the question asks permission for and the target it is bound to, with the environment and any
+ * scope or version that changes what the answer means. The brain supplies it with the call; without an action AND a target there is no binding, and an
+ * answer with no binding is only ever context for a later question, never a standing authorization.
+ */
+export interface AskBinding {
+	action: string;
+	target: string;
+	environment?: string;
+	scope?: string;
+}
+
+const BINDING_FIELD_MAX = 120;
+
+/** The brain's `binding` argument, cleaned; null unless it names both an action and a target. */
+export function askBinding(raw: unknown): AskBinding | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const r = raw as Record<string, unknown>;
+	const field = (v: unknown): string => (typeof v === "string" ? clipMarked(v.replace(/\s+/g, " ").trim(), BINDING_FIELD_MAX, { within: true }) : "");
+	const action = field(r.action);
+	const target = field(r.target);
+	if (!action || !target) return null;
+	const environment = field(r.environment);
+	const scope = field(r.scope);
+	return { action, target, ...(environment ? { environment } : {}), ...(scope ? { scope } : {}) };
+}
+
+/** One binding as one string: the same binding is the same string, whatever order the fields were written in and however they were cased or spaced. */
+export function canonicalBinding(b: AskBinding | null | undefined): string | null {
+	if (!b) return null;
+	const n = (v: string | undefined): string => (v ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+	return JSON.stringify({ action: n(b.action), environment: n(b.environment), scope: n(b.scope), target: n(b.target) });
+}
+
 /** An `ask_owner` as the loop parks it (#960): `field` is the question; the rest is what the owner answers from. */
 export interface AskNeedsInput {
 	field: string;
@@ -112,6 +146,8 @@ export interface AskNeedsInput {
 	options?: string[];
 	fullQuestion?: string;
 	parts?: AskPart[];
+	/** What the answer is for (#1389); absent when the brain did not say. */
+	binding?: AskBinding;
 	/** It introduces choices (ends with ":") and gave none (#1224) — the loop sends it back once. */
 	incomplete?: boolean;
 }
@@ -136,5 +172,6 @@ export function askOwnerDecision(a: Record<string, unknown>): { needsInput: AskN
 	// the call back once (`incomplete`) before parking it as a free-form question.
 	const introducesChoices = !options.length && !parts.length && /:\s*$/.test(asked);
 	const field = introducesChoices && fullQuestion ? clipMarked(raw, ASK_QUESTION_MAX, { within: true }) : question;
-	return { needsInput: { field, why: str(a.why).trim(), options, ...(fullQuestion ? { fullQuestion } : {}), ...(parts.length ? { parts } : {}), ...(introducesChoices && !fullQuestion ? { incomplete: true } : {}) } };
+	const binding = askBinding(a.binding);
+	return { needsInput: { field, why: str(a.why).trim(), options, ...(binding ? { binding } : {}), ...(fullQuestion ? { fullQuestion } : {}), ...(parts.length ? { parts } : {}), ...(introducesChoices && !fullQuestion ? { incomplete: true } : {}) } };
 }

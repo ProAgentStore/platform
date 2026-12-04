@@ -56,6 +56,8 @@ export interface CoderQuestion {
 	/** #1417: the last time the sweep re-surfaced a still-parked question to the owner. Independent of
 	 *  askedAt/expiresAt — a nudge changes neither; it only says when the NEXT one is due. */
 	nudgedAt: number | null;
+	/** The action/target/scope this question asks about, canonical JSON (#1389); null when the brain gave none. An answer is reused only across an identical binding. */
+	scopeBinding: string | null;
 	history: Array<{ at: number; from: CoderQuestionState | null; to: CoderQuestionState; note: string; rid?: string }>;
 }
 
@@ -101,6 +103,7 @@ function asQuestion(r: Row): CoderQuestion {
 		appliedAt: num(r.applied_at),
 		appliedRunId: r.applied_run_id ? String(r.applied_run_id) : null,
 		nudgedAt: num(r.nudged_at),
+		scopeBinding: r.scope_binding ? String(r.scope_binding) : null,
 		history: json(r.history, []),
 	};
 }
@@ -114,6 +117,8 @@ export interface CaptureInput {
 	question: string;
 	options: string[];
 	why?: string | null;
+	/** Canonical JSON of the question's action/target/scope binding (#1389), when it has one. */
+	scopeBinding?: string | null;
 	/** When the run stops waiting, ms: the brain-off 15 minutes, or both timeouts plus a margin. */
 	waitMs: number;
 	now?: number;
@@ -125,9 +130,9 @@ export interface CaptureInput {
  */
 export async function captureCoderQuestion(env: Pick<Env, "DB">, input: CaptureInput): Promise<CoderQuestion> {
 	const open = await env.DB.prepare(
-		`SELECT * FROM coder_questions WHERE session_id = ?1 AND COALESCE(task_id, '') = ?2 AND question = ?3 AND state IN ('waiting_human','brain_deciding','escalated') ORDER BY asked_at DESC LIMIT 1`,
+		`SELECT * FROM coder_questions WHERE session_id = ?1 AND COALESCE(task_id, '') = ?2 AND question = ?3 AND COALESCE(scope_binding, '') = ?4 AND state IN ('waiting_human','brain_deciding','escalated') ORDER BY asked_at DESC LIMIT 1`,
 	)
-		.bind(input.sessionId, input.taskId ?? "", input.question)
+		.bind(input.sessionId, input.taskId ?? "", input.question, input.scopeBinding ?? "")
 		.first<Row>();
 	if (open) return asQuestion(open);
 	const now = input.now ?? Date.now();
@@ -146,10 +151,10 @@ export async function captureCoderQuestion(env: Pick<Env, "DB">, input: CaptureI
 	const id = crypto.randomUUID();
 	const history = [{ at: now, from: null, to: "waiting_human", note: "asked; the owner was notified" }];
 	await env.DB.prepare(
-		`INSERT INTO coder_questions (id, instance_id, user_id, session_id, run_id, task_id, repo, issue_number, question, options, why, state, asked_at, expires_at, history)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'waiting_human', ?12, ?13, ?14)`,
+		`INSERT INTO coder_questions (id, instance_id, user_id, session_id, run_id, task_id, repo, issue_number, question, options, why, state, asked_at, expires_at, history, scope_binding)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'waiting_human', ?12, ?13, ?14, ?15)`,
 	)
-		.bind(id, input.instanceId, input.userId, input.sessionId, input.runId ?? null, input.taskId ?? null, where?.repo ?? null, where?.issue ?? null, input.question, JSON.stringify(input.options), input.why ?? null, now, now + input.waitMs, JSON.stringify(history))
+		.bind(id, input.instanceId, input.userId, input.sessionId, input.runId ?? null, input.taskId ?? null, where?.repo ?? null, where?.issue ?? null, input.question, JSON.stringify(input.options), input.why ?? null, now, now + input.waitMs, JSON.stringify(history), input.scopeBinding ?? null)
 		.run();
 	return (await getCoderQuestion(env, id)) as CoderQuestion;
 }
