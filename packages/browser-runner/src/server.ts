@@ -5,6 +5,7 @@ import { handleBranchRoute } from "./coding/branch-routes.js";
 import { handleWorktreeRoute } from "./coding/worktree-routes.js";
 import { handleIsolatedRoute } from "./coding/isolated-routes.js";
 import { handleCleanupRoute } from "./coding/cleanup-routes.js";
+import { handleJobRoute } from "./coding/job-routes.js";
 import { readRecordAck } from "./coding/record-cursor.js";
 import { outgoing, redactPanesOf, secureTerminalRoute } from "./coding/pane-redact.js";
 import { secureSudoRoute } from "./coding/secure-sudo.js";
@@ -392,6 +393,9 @@ async function route(runner: LocalRunner, req: IncomingMessage, res: ServerRespo
 		const b = await readJson<{ sessionId: string }>(req);
 		return json(res, 200, await runner.coding.endAfterActs(b.sessionId));
 	}
+	// Background jobs the engine itself reports (#1736); an older runner has none of these routes and answers 404.
+	const jobRoute = await handleJobRoute(req.method ?? "GET", path, url.searchParams, runner.coding, caller, () => readJson<Record<string, unknown>>(req));
+	if (jobRoute) return json(res, jobRoute.status, jobRoute.body);
 	if (req.method === "GET" && path === "/coding/sessions") {
 		// Each agent sees its own sessions (#1164); a local caller (the update controller) sees them all.
 		return json(res, 200, { sessions: runner.coding.list().filter((s) => runner.coding.visibleTo(s.sessionId, caller)) });

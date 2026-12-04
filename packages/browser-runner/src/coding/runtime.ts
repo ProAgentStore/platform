@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { RunnerInputError } from "../errors.js";
+import { JobOutbox, type JobEnd, type TrackedJob } from "./session-jobs.js";
 import { defaultStatePath, HeadlessSession } from "./headless.js";
 import type { EngineTurnReport } from "./engine-turn.js";
 import type { EngineActRecord } from "./engine-acts.js";
@@ -253,6 +254,8 @@ export class CodingRuntime {
 	 * a session with no binding (one started before this, or by a local caller) answers to anyone, as before.
 	 */
 	private owners = new Map<string, string>();
+	/** The ends of the background jobs engines reported, for the CLI relay to carry to the platform (#1736). */
+	private readonly jobOutbox = new JobOutbox();
 
 	/**
 	 * Sessions a platform run owns, and until when (#1178). A run is a sequence of turns with the Pilot deciding BETWEEN them — up to 12
@@ -593,6 +596,8 @@ export class CodingRuntime {
 			if (isolated) this.isolated.set(input.sessionId, isolated);
 			session = new HeadlessSession({
 				id: input.sessionId,
+				// A job the engine reports ended is queued once, tagged with the instance that owns this session (#1736).
+				onJobEnd: (end) => void this.jobOutbox.push({ ...end, sessionId: input.sessionId, instanceId: this.owners.get(input.sessionId) ?? null }),
 				workDir: isolated?.path ?? workDir,
 				clientType: input.clientType,
 				command: input.command,
@@ -796,6 +801,22 @@ export class CodingRuntime {
 			// Whether an engine is mid-turn — what `runner_update` waits on before restarting (#859).
 			runState: s.runState(),
 		}));
+	}
+
+	/**
+	 * The background jobs one session's engine reports (#1736). `supported: false` says this engine, in the mode the runner drives it, reports none, so the
+	 * platform keeps its check-in; it is never an empty list standing in for "no jobs". Null: no such session, or not this caller's.
+	 */
+	jobs(sessionId: string, instanceId?: string): { supported: boolean; engine: string; alive: boolean; jobs: TrackedJob[] } | null {
+		const s = this.sessions.get(sessionId);
+		if (!s || !this.visibleTo(sessionId, instanceId)) return null;
+		return { supported: s.jobsSupported, engine: s.engineLabel, alive: s.alive, jobs: s.jobsSupported ? s.jobs.list() : [] };
+	}
+
+	/** Every reported job end after `since`, for the sessions `instanceId` may see (#1736). A reader holding another epoch starts over from 0. */
+	jobEnds(since: number, instanceId?: string): { epoch: string; cursor: number; oldest: number; ends: JobEnd[] } {
+		const r = this.jobOutbox.read(since);
+		return { ...r, ends: r.ends.filter((e) => this.visibleTo(e.sessionId, instanceId)) };
 	}
 
 	/** Every session with a live engine process, and its pid — the roots resource attribution walks (#924). */

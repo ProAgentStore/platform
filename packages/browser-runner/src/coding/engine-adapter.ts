@@ -3,6 +3,19 @@ import { stripAnsi } from "./transcript-lines.js";
 import { createGrokEngineAdapter, grokOutputFormat } from "./grok-adapter.js";
 
 export type EngineMode = "stream-json" | "raw";
+
+/** How a background job ended, as far as the engine said so. `unknown` is a status this runner has not seen the engine use — never read as success. */
+export type JobOutcome = "succeeded" | "failed" | "cancelled" | "unknown";
+
+/** Claude Code's `task_notification.status` values this runner has observed: `completed` (exit 0) and `failed` (a nonzero exit). Anything else is `unknown`. */
+export function jobOutcomeFromStatus(status: string): JobOutcome {
+	if (status === "completed") return "succeeded";
+	if (status === "failed") return "failed";
+	return "unknown";
+}
+
+/** The launch identity of one Claude Code background task. */
+export const claudeJobId = (runId: string, taskId: string): string => `claude:${runId}:${taskId}`;
 export type EngineInvocationMode = "structured" | "raw";
 
 export type NormalizedEngineEvent =
@@ -14,7 +27,16 @@ export type NormalizedEngineEvent =
 	/** The engine reporting a problem mid-turn — Codex's `{"type":"error"}` (#889), e.g. each retry of a 401. */
 	| { kind: "engine_error"; text: string }
 	/** A structured line understood and deliberately not shown — Grok's usage, thoughts, text deltas (#1187). */
-	| { kind: "meta" };
+	| { kind: "meta" }
+	/**
+	 * A background job the ENGINE itself reported (#1736): Claude Code's `system` events `task_started` / `task_notification` /
+	 * `background_tasks_changed`, emitted in stream-json mode. `jobId` is the launch identity `claude:<engine run>:<task>` — the engine's own run id is part of
+	 * it, so an event from a prior engine process can never be taken for a current one.
+	 */
+	| { kind: "job_started"; jobId: string; taskId: string; runId: string; description: string }
+	| { kind: "job_ended"; jobId: string; taskId: string; runId: string; status: string; outcome: JobOutcome; summary: string | null; exitCode: number | null }
+	/** The engine's full list of jobs it still has running. Anything the runner tracked as running that is absent from it ended without a notice. */
+	| { kind: "job_set"; running: Array<{ jobId: string }> };
 
 export interface EngineAdapter {
 	readonly mode: EngineMode;
@@ -87,7 +109,7 @@ function parseClaudeLine(line: string): NormalizedEngineEvent[] {
 	switch (type) {
 		case "system": {
 			if (ev.subtype === "init" && typeof ev.session_id === "string" && ev.session_id) return [{ kind: "session", sessionId: ev.session_id }];
-			return [];
+			return claudeJobEvents(ev);
 		}
 		case "assistant":
 			return contentBlocks(ev).flatMap((block): NormalizedEngineEvent[] => {
@@ -123,6 +145,30 @@ function parseClaudeLine(line: string): NormalizedEngineEvent[] {
 		default:
 			return [];
 	}
+}
+
+/** The job events of one `system` line, or none. A line without the engine run id or the task id has no launch identity, so it is not a job. */
+function claudeJobEvents(ev: Record<string, unknown>): NormalizedEngineEvent[] {
+	const str = (v: unknown): string => (typeof v === "string" ? v : "");
+	if (ev.subtype === "background_tasks_changed" && Array.isArray(ev.tasks)) {
+		const running = ev.tasks.flatMap((t): Array<{ jobId: string }> => {
+			const r = record(t);
+			return r && str(r.run_id) && str(r.task_id) ? [{ jobId: claudeJobId(str(r.run_id), str(r.task_id)) }] : [];
+		});
+		return [{ kind: "job_set", running }];
+	}
+	const taskId = str(ev.task_id);
+	const runId = str(ev.run_id);
+	if (!taskId || !runId) return [];
+	if (ev.subtype === "task_started" && ev.is_backgrounded === true) {
+		return [{ kind: "job_started", jobId: claudeJobId(runId, taskId), taskId, runId, description: str(ev.description) }];
+	}
+	if (ev.subtype === "task_notification" && str(ev.status)) {
+		const summary = str(ev.summary).trim() || null;
+		const code = summary ? /exit code (-?\d+)/.exec(summary) : null;
+		return [{ kind: "job_ended", jobId: claudeJobId(runId, taskId), taskId, runId, status: str(ev.status), outcome: jobOutcomeFromStatus(str(ev.status)), summary, exitCode: code ? Number.parseInt(code[1], 10) : null }];
+	}
+	return [];
 }
 
 export const claudeEngineAdapter: EngineAdapter = {

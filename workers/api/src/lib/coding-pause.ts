@@ -39,6 +39,7 @@ import { codingCardId } from "./coding-board.js";
 import { type CodingQuestionIssue, type CodingQuestionSource, questionSourceLead, questionSourceNotice } from "./coding-question-source.js";
 import { DECISION_PARK_MS, MAX_PARK_WAKES } from "./coding-park.js";
 import { type JobAlive, type JobTerminalResult, waitForJob } from "./background-job-park.js";
+import type { JobBinding } from "./background-job-bind.js";
 
 async function resolveSource(deps: Pick<PauseDeps, "sourceIssue">): Promise<CodingQuestionSource> {
 	if (!deps.sourceIssue) return { status: "none", issue: null };
@@ -168,6 +169,7 @@ export interface PauseDeps {
 	 * check, journalled; `end` clears the park, once.
 	 */
 	jobPark?: {
+		bind: (name: string, refusedBefore: boolean) => Promise<JobBinding>;
 		begin: (jobId: string, until: number) => Promise<JobTerminalResult | null>;
 		wait: (jobId: string, k: number, timeoutMs: number) => Promise<boolean>;
 		check: (jobId: string, k: number) => Promise<JobAlive>;

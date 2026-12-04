@@ -15,6 +15,7 @@ import { CLI_VERSION, runsFromSource } from "./process.js";
 import { deferredUpdateLeaseActive, installVersion, latestPublishedRelease, leaveForRestart, planRunnerRestart, planRunnerUpdate, restarterFrom, RUNNER_RESTART_PATH, RUNNER_UPDATE_PATH, restartBlockedByInstall, supervisorNote, type DeferredUpdateLease } from "./self-update.js";
 import { diffMembership, eligibleIds, relayStatusPath, instanceLabel, pendingRegistrations, pinnedAway, reattachPlan, registrationStatus, shouldRegisterOnOpen, type DiscoverableInstance, type ReattachRequest } from "./membership.js";
 import { formatStatusLine } from "./status-line.js";
+import { type JobEndsRead, JobForwarder } from "./job-forwarder.js";
 import type { PagsRequestOptions } from "./types.js";
 import { autoUpdatePolicyKey, autoUpdateStatusWire, loadAutoUpdatePolicy, saveAutoUpdatePolicy } from "./auto-update.js";
 import { holdForPendingUpdate } from "./update-hold.js";
@@ -512,6 +513,27 @@ export async function connectViaRelay(
 		timer.unref(); // don't keep the process alive just for heartbeats
 	};
 	heartbeat();
+
+	// #1736: the ends of background jobs the local engine reports go to the platform, which records each and wakes the run parked on it. No instance header on
+	// the read: this process serves every attached instance and the queue names the owner of each end. A runtime with no job queue is looked at once a minute.
+	const jobForwarder = new JobForwarder({
+		read: (since) => requestRunner<JobEndsRead>("GET", `/coding/jobs/ends?since=${since}`, { url: localUrl, token: runnerToken }).catch(() => null),
+		post: (instanceId, body) => requestPags("POST", `/v1/instances/${apiPathSegment(instanceId)}/runtime/job-event`, opts, body),
+		attached: () => new Set(attached.keys()),
+	});
+	const forwardJobs = (delayMs: number) => {
+		const timer = setTimeout(async () => {
+			let next = 5_000;
+			try {
+				if ((await jobForwarder.tick()).unsupported) next = 60_000;
+			} catch {
+				// The next tick reads the same queue again; a failed pass loses nothing.
+			}
+			forwardJobs(next);
+		}, delayMs);
+		timer.unref(); // don't keep the process alive just for this
+	};
+	forwardJobs(5_000);
 
 	if (watchInstances) startDiscovery();
 

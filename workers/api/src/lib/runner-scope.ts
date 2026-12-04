@@ -17,6 +17,7 @@ const RULES: Array<[method: string, path: RegExp]> = [
 	["GET", /^\/v1\/instances\/my\/instances$/],
 	["POST", new RegExp(`^/v1/instances/${seg}/runtime$`)],
 	["POST", new RegExp(`^/v1/instances/${seg}/runtime/heartbeat$`)],
+	["POST", new RegExp(`^/v1/instances/${seg}/runtime/job-event$`)], // a background job in a coding session ended (#1736): the relay carries the runtime's report
 	["GET", new RegExp(`^/v1/instances/${seg}/runtime/status$`)],
 	["POST", new RegExp(`^/v1/relay/${seg}/token$`)],
 	["GET", new RegExp(`^/v1/relay/${seg}/status$`)],

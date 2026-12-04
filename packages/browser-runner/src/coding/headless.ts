@@ -3,6 +3,7 @@ import { ShellEditTracker } from "./shell-edits.js";
 import { InputLedger } from "./input-ledger.js";
 import { type RecordAck, RecordBuffer, type RecordCursor } from "./record-cursor.js";
 import type { CleanupManager } from "./cleanup.js";
+import { type JobEnd, SessionJobTracker } from "./session-jobs.js";
 import { spawnTarget, unwrapLauncher } from "./launcher-wrapper.js";
 import { type ObjectiveOrigin, runObjectiveBlock } from "./run-objective.js";
 import { type ChildProcess, spawn } from "node:child_process";
@@ -58,6 +59,8 @@ export interface HeadlessSessionConfig {
 	cleanup?: CleanupManager;
 	/** The `gh` that proves a completed `gh pr merge` (#1350). Absent: the engine's own `gh`. Tests inject a fake. */
 	gh?: () => GhRunner;
+	/** Called once for each background job this session's engine reports ended (#1736); the runtime queues it for the platform. Absent: ends are only listed. */
+	onJobEnd?: (end: Omit<JobEnd, "cursor" | "sessionId" | "instanceId">) => void;
 	/** Working directory the CLI runs in (the repo). */
 	workDir: string;
 	clientType: ClientType;
@@ -192,6 +195,8 @@ export class HeadlessSession {
 	 * concluded their engine was broken. It addresses nothing — it is only ever displayed.
 	 */
 	readonly engineLabel: string;
+	/** The background jobs the engine itself reports (#1736). Empty for an engine that reports none — see {@link jobsSupported}. */
+	readonly jobs: SessionJobTracker;
 	private proc: ChildProcess | null = null;
 	private buf = "";
 	private transcript: string[] = [];
@@ -414,6 +419,7 @@ export class HeadlessSession {
 
 	constructor(readonly config: HeadlessSessionConfig) {
 		this.engineLabel = `${config.clientType}:${config.id}`;
+		this.jobs = new SessionJobTracker((end) => config.onJobEnd?.(end));
 		this.shellEdits = config.trackShellEdits ? new ShellEditTracker(config.workDir, this.editedPaths) : null;
 		// `pas mcp-auth exec -- codex …` (#1006): spawn the wrapper, but drive the engine after `--`.
 		const parsed = parseCommand(config.command);
@@ -472,6 +478,15 @@ export class HeadlessSession {
 	 * process (orphaning the first). exitCode is null while running and set on normal exit;
 	 * signalCode is set when a signal actually terminated it — together they're the real signal.
 	 */
+	/**
+	 * Does this engine, in the mode the runner drives it, report background jobs (#1736)? Only a persistent structured engine whose events are
+	 * understood: Claude Code in stream-json. Codex runs one `exec` per turn and exits, so nothing is left to say when a detached job ends; Grok and raw
+	 * modes report none. For those the platform keeps its bounded check-in.
+	 */
+	get jobsSupported(): boolean {
+		return this.config.clientType === "claude" && this.adapter.mode === "stream-json" && this.adapter.persistent;
+	}
+
 	get alive(): boolean {
 		if (this.oneShot) return !this.stopped && !this.spawnFailed;
 		return this.procAlive;
@@ -661,6 +676,8 @@ export class HeadlessSession {
 			// no longer matches stops the stale handler from resetting the new turn to idle.
 			if (this.proc !== proc) return;
 			this.run = "idle";
+			// Whatever this engine process was still running can no longer be observed: closed as unknown, never as done (#1736).
+			this.jobs.engineGone();
 			if (code && code !== 0) this.push(`[${this.binName} exited with code ${code}]`);
 			// A bad --resume can kill the process instantly; drop it so the next
 			// start is a clean session rather than looping on a dead id.
@@ -960,6 +977,8 @@ export class HeadlessSession {
 		this.proc = null;
 		this.run = "idle";
 		this.stopped = true;
+		// Its exit handler no longer matches this.proc, so the jobs the engine was running are closed here: unobservable from now on (#1736).
+		this.jobs.engineGone();
 	}
 
 	// ── internals ────────────────────────────────────────────────────────────
@@ -1080,6 +1099,15 @@ export class HeadlessSession {
 				this.shellEdits?.end(ev.toolUseId);
 				break;
 			}
+			case "job_started":
+				this.jobs.started(ev);
+				break;
+			case "job_ended":
+				this.jobs.ended(ev);
+				break;
+			case "job_set":
+				this.jobs.reconcile(ev.running);
+				break;
 			case "engine_error":
 				this.push(`[${this.binName}] error: ${ev.text}`);
 				appendTurnTail(this.turnTail, `error: ${ev.text}`);

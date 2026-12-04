@@ -24,43 +24,44 @@
  *
  * ── What it deliberately does not claim
  *
- * An `unknown` answer is never read as "finished" nor as "still running": an unverifiable job is waited on for {@link MAX_UNKNOWN_CHECKS}
- * check-ins and then the run is handed back to the brain WITH THAT SENTENCE, to look at the pane itself. Likewise a job that is
+ * An `unknown` answer (a probe that is temporarily unavailable) is never read as "finished" nor as "still running": the park keeps checking, backing off, to the 2-hour
+ * bound, and only then is the run handed back WITH THAT SENTENCE, to look at the session itself. Likewise a job that is
  * verifiably alive is never reported finished — the wait goes on to {@link JOB_PARK_MAX_MS} and then ends saying it was still running.
  * Nothing here compares terminal snapshots or reads a screen timer: a timer on the screen is not evidence a job ended.
  *
  * PURE except for {@link signalBackgroundJobDone}, the one effect here.
  */
 import type { Env } from "../types.js";
+import type { JobBinding, JobOutcome } from "./background-job-bind.js";
 
-/** The check-in used when the engine reported no interval or next-check time. */
-export const BACKGROUND_JOB_PARK_FALLBACK_MS = 5 * 60_000;
+export type { JobOutcome };
+
+/** The first check-in when the engine reported no interval or next-check time. */
+export const JOB_CHECK_BASE_MS = 60_000;
+/** Later check-ins double, up to this (more with a longer reported hint). Check-ins are runner and database reads, never model turns. */
+export const JOB_CHECK_CAP_MS = 10 * 60_000;
 /** Bounds on a REPORTED check-in time: a hint is never trusted to be sooner or later than these. */
 export const JOB_CHECK_MIN_MS = 30_000;
-export const JOB_CHECK_MAX_MS = 15 * 60_000;
+export const JOB_CHECK_HINT_MAX_MS = 15 * 60_000;
 
 /**
- * How long to wait before the next check-in. `hintSeconds` is a monitor interval or next-check time the engine REPORTED; it is a
- * scheduling hint (the engine's monitor may poll a file every 90 seconds while the job runs for an hour), so it is clamped and never taken as
- * a completion time. Absent, zero, negative or not a number: the default.
+ * How long to wait before check-in number `k` (0 is the first). `hintSeconds` is a monitor interval or next-check time the engine REPORTED; it is a
+ * scheduling hint (its monitor may poll a file every 90 seconds while the job runs for an hour), so it is clamped and never taken as a completion time. It
+ * sets the first interval; each check that finds no verified result doubles the next, up to the cap. Without a valid hint the first is 60 seconds.
  */
-export function jobCheckIntervalMs(hintSeconds?: unknown): number {
-	if (typeof hintSeconds !== "number" || !Number.isFinite(hintSeconds) || hintSeconds <= 0) return BACKGROUND_JOB_PARK_FALLBACK_MS;
-	return Math.min(JOB_CHECK_MAX_MS, Math.max(JOB_CHECK_MIN_MS, Math.round(hintSeconds * 1000)));
+export function jobCheckDelayMs(k: number, hintSeconds?: unknown): number {
+	const hint = typeof hintSeconds === "number" && Number.isFinite(hintSeconds) && hintSeconds > 0 ? Math.min(JOB_CHECK_HINT_MAX_MS, Math.max(JOB_CHECK_MIN_MS, Math.round(hintSeconds * 1000))) : null;
+	const base = hint ?? JOB_CHECK_BASE_MS;
+	return Math.min(Math.max(JOB_CHECK_CAP_MS, base), base * 2 ** Math.min(Math.max(0, k), 20));
 }
 
 /** The longest ONE park may last, whatever the job says. Past it the run resumes and is told the job had not finished. */
 export const JOB_PARK_MAX_MS = 2 * 60 * 60_000;
 
-/** Consecutive check-ins that could not tell (no probe, or the runner unreachable) before the brain is handed the run back. */
-export const MAX_UNKNOWN_CHECKS = 3;
-
 /** The event a job's completion is sent as. Sanitised like every Workflow event type — a colon is not accepted there. */
 export function backgroundJobEventType(jobId: string): string {
 	return `background_job-${jobId}`.replace(/[^A-Za-z0-9_-]/g, "_");
 }
-
-export type JobOutcome = "succeeded" | "failed" | "cancelled" | "unknown";
 
 /** What a finished job came to. Success, failure, cancellation and unknown stay distinct all the way to the model. */
 export interface JobTerminalResult {
@@ -120,7 +121,9 @@ export interface JobPauseDeps {
 	/** One structured fact on the run's durable timeline, once however often the park replays. */
 	trace?: (name: string, message: string, data: Record<string, unknown>) => Promise<void>;
 	jobPark?: {
-		/** Register the job and say what is already known: a result recorded BEFORE the run parked comes back here and nothing is waited for. */
+		/** Which job the brain's name means, asked of the runner (see background-job-bind.ts). `refusedBefore`: the brain was already refused once this run. */
+		bind: (name: string, refusedBefore: boolean) => Promise<JobBinding>;
+		/** Register the bound job and say what is already known: a result recorded BEFORE the run parked comes back here and nothing is waited for. */
 		begin: (jobId: string, until: number) => Promise<JobTerminalResult | null>;
 		wait: (jobId: string, k: number, timeoutMs: number) => Promise<boolean>;
 		check: (jobId: string, k: number) => Promise<JobAlive>;
@@ -131,7 +134,7 @@ export interface JobPauseDeps {
 }
 
 /** What one wake of the park concluded. */
-export type JobWake = { done: false; unknownInARow: number } | { done: true; resumeNote: string; finished: boolean; unknownInARow: number; terminal?: JobTerminalResult };
+export type JobWake = { done: false } | { done: true; resumeNote: string; finished: boolean; terminal?: JobTerminalResult };
 
 /**
  * Decide what a wake means. The event is only a hint: `arrived` says one came, `check` is what the run read for itself.
@@ -140,41 +143,30 @@ export type JobWake = { done: false; unknownInARow: number } | { done: true; res
  *   alive             → keep waiting (an early or stale event, or the check-in finding the job still there), until the bound
  *   gone              → resume: the job ended, its result was not recorded
  *   unknown + event   → resume: the event comes from the platform's own completion path and nothing contradicts it
- *   unknown + timeout → keep waiting, until {@link MAX_UNKNOWN_CHECKS} in a row
+ *   unknown + timeout → keep waiting, however often: an unavailable probe is not an outcome. At the bound the run is handed back saying it is unverified.
  */
-export function judgeJobWake(input: { jobId: string; arrived: boolean; check: JobAlive; unknownInARow: number; elapsedMs: number }): JobWake {
+export function judgeJobWake(input: { jobId: string; arrived: boolean; check: JobAlive; elapsedMs: number }): JobWake {
 	const { jobId, arrived, check, elapsedMs } = input;
 	const mins = Math.round(elapsedMs / 60_000);
-	if (check.terminal) {
-		return { done: true, finished: true, unknownInARow: 0, terminal: check.terminal, resumeNote: describeJobResult(jobId, check.terminal, mins) };
-	}
+	if (check.terminal) return { done: true, finished: true, terminal: check.terminal, resumeNote: describeJobResult(jobId, check.terminal, mins) };
 	if (check.alive === true) {
-		if (elapsedMs >= JOB_PARK_MAX_MS) {
-			return {
-				done: true,
-				finished: false,
-				unknownInARow: 0,
-				resumeNote: `The background job "${jobId}" was still running after ${mins} minutes of waiting, which is as long as the platform waits. Look at its output yourself and decide whether to wait again.`,
-			};
-		}
-		return { done: false, unknownInARow: 0 };
-	}
-	if (check.alive === false) {
-		return { done: true, finished: true, unknownInARow: 0, resumeNote: `The background job "${jobId}" has finished (after ${mins} minutes), but no result was recorded for it. Read its output before relying on it.` };
-	}
-	if (arrived) {
-		return { done: true, finished: true, unknownInARow: 0, resumeNote: `The background job "${jobId}" reported completion (after ${mins} minutes). Read its result and continue.` };
-	}
-	const unknownInARow = input.unknownInARow + 1;
-	if (unknownInARow >= MAX_UNKNOWN_CHECKS || elapsedMs >= JOB_PARK_MAX_MS) {
+		if (elapsedMs < JOB_PARK_MAX_MS) return { done: false };
 		return {
 			done: true,
 			finished: false,
-			unknownInARow,
-			resumeNote: `The platform waited ${mins} minutes for the background job "${jobId}" and could not verify whether it is still running. Look at the session yourself: if it is still going, wait for it with wait_for_job again; if it ended, read its result.`,
+			resumeNote: `The background job "${jobId}" was still running after ${mins} minutes of waiting, which is as long as the platform waits. Look at its output yourself and decide whether to wait again.`,
 		};
 	}
-	return { done: false, unknownInARow };
+	if (check.alive === false) {
+		return { done: true, finished: true, resumeNote: `The background job "${jobId}" has finished (after ${mins} minutes), but no result was recorded for it. Read its output before relying on it.` };
+	}
+	if (arrived) return { done: true, finished: true, resumeNote: `The background job "${jobId}" reported completion (after ${mins} minutes). Read its result and continue.` };
+	if (elapsedMs < JOB_PARK_MAX_MS) return { done: false };
+	return {
+		done: true,
+		finished: false,
+		resumeNote: `The platform waited ${mins} minutes for the background job "${jobId}" and could not verify whether it is still running. Look at the session yourself: if it is still going, wait for it with wait_for_job again; if it ended, read its result.`,
+	};
 }
 
 /**
@@ -201,10 +193,13 @@ export async function signalBackgroundJobDone(env: Pick<Env, "DB" | "CODING_SESS
 }
 
 /**
- * A background job the run started (#1736): park at zero model cost until its event, check on the job at the bounded check-in
- * instead of prompting the brain, and resume the SAME run exactly once — with the job's recorded result.
+ * A background job the run started (#1736): park at zero model cost until its event, check on the job at a backing-off interval instead of prompting
+ * the brain, and resume the SAME run exactly once — with the job's recorded result.
  */
-export async function waitForJob<R extends JobResult>(deps: JobPauseDeps, input: { round: number; result: R }): Promise<{ resume: true; resumeNote: string } | { resume: false; result: R }> {
+export async function waitForJob<R extends JobResult>(
+	deps: JobPauseDeps,
+	input: { round: number; result: R; state?: { jobRefused?: boolean } },
+): Promise<{ resume: true; resumeNote: string } | { resume: false; result: R }> {
 	const { result, round } = input;
 	const job = result.waitJob;
 	if (!job || !deps.jobPark) {
@@ -212,54 +207,62 @@ export async function waitForJob<R extends JobResult>(deps: JobPauseDeps, input:
 		return { resume: true, resumeNote: `wait_for_job is not available for this run, so nothing was suspended. Check the job's output yourself${job ? ` ("${job.jobId}")` : ""}.` };
 	}
 	const park = deps.jobPark;
-	const checkInMs = jobCheckIntervalMs(job.checkInSeconds);
+	const binding = await park.bind(job.jobId, input.state?.jobRefused === true);
+	if (binding.kind === "refused") {
+		// Told once, with what IS tracked; the brain names one, or is parked unverified if it repeats itself. No wait message is sent either way.
+		if (input.state) input.state.jobRefused = true;
+		await deps.trace?.("job_park_entered", "wait_for_job refused: no tracked job matched the name; the brain was told which jobs there are.", { attempt: 0, jobId: job.jobId, refused: true });
+		return { resume: true, resumeNote: binding.note };
+	}
+	if (input.state) input.state.jobRefused = false;
+	const jobId = binding.jobId;
+	const verified = binding.kind === "bound";
 	const started = deps.stamp ? await deps.stamp(`jwait-${round}-at`) : deps.now();
-	const finishedBefore = await park.begin(job.jobId, started + JOB_PARK_MAX_MS);
-	await deps.trace?.("job_park_entered", `Waiting on background job ${job.jobId}; check-in every ${Math.round(checkInMs / 1000)}s${typeof job.checkInSeconds === "number" ? " (the engine's reported interval, bounded)" : " (the default)"}${finishedBefore ? "; it had already finished" : ""}.`, {
-		attempt: 0,
-		jobId: job.jobId,
-		checkInMs,
-		hinted: typeof job.checkInSeconds === "number",
-		alreadyFinished: finishedBefore !== null,
-	});
+	const finishedBefore = await park.begin(jobId, started + JOB_PARK_MAX_MS);
+	const firstMs = jobCheckDelayMs(0, job.checkInSeconds);
+	await deps.trace?.(
+		"job_park_entered",
+		`Waiting on background job ${jobId}${verified ? " (verified on the runner)" : " (unverified: the runner cannot report this job)"}; first check-in in ${Math.round(firstMs / 1000)}s, then backing off${typeof job.checkInSeconds === "number" ? " (the engine's reported interval, bounded)" : ""}${finishedBefore ? "; it had already finished" : ""}.`,
+		{ attempt: 0, jobId, verified, firstCheckInMs: firstMs, hinted: typeof job.checkInSeconds === "number", alreadyFinished: finishedBefore !== null },
+	);
 	if (finishedBefore) {
 		// It ended before the run parked: nothing to wait for, and nothing was lost.
-		const delivered = await park.deliver(job.jobId, 0);
-		await deps.trace?.("job_result_delivered", `Background job ${job.jobId} had finished before the park; its result was ${delivered ? "delivered to the run" : "already delivered earlier"}.`, { attempt: 0, jobId: job.jobId, outcome: finishedBefore.outcome, source: "before_park", delivered });
-		await deps.announce(`▶ Background job \`${job.jobId}\` had already finished — resuming with its result.`);
-		return { resume: true, resumeNote: delivered ? describeJobResult(job.jobId, finishedBefore, 0) : `The result of background job "${job.jobId}" was already delivered to this run earlier.` };
+		const delivered = await park.deliver(jobId, 0);
+		await deps.trace?.("job_result_delivered", `Background job ${jobId} had finished before the park; its result was ${delivered ? "delivered to the run" : "already delivered earlier"}.`, { attempt: 0, jobId, outcome: finishedBefore.outcome, source: "before_park", delivered });
+		await deps.announce(`▶ Background job \`${jobId}\` had already finished — resuming with its result.`);
+		return { resume: true, resumeNote: delivered ? describeJobResult(jobId, finishedBefore, 0) : `The result of background job "${jobId}" was already delivered to this run earlier.` };
 	}
 	await deps.announce(
-		`⏸ **Waiting for background job \`${job.jobId}\`** on ${deps.repo}: ${job.why}. No further turns are spent while it runs; the run resumes when it ends, or checks on it every ${Math.round(checkInMs / 1000)} seconds (up to ${Math.round(JOB_PARK_MAX_MS / 60_000)} minutes).`,
+		`⏸ **Waiting for background job \`${jobId}\`** on ${deps.repo}: ${job.why}. No further turns are spent while it runs; the run resumes when it ends, or checks on it (first in ${Math.round(firstMs / 1000)} seconds, then less often, for up to ${Math.round(JOB_PARK_MAX_MS / 60_000)} minutes).`,
 	);
-	let unknownInARow = 0;
-	const maxWakes = Math.ceil(JOB_PARK_MAX_MS / checkInMs) + 1;
-	for (let k = 0; k < maxWakes; k++) {
-		const arrived = await park.wait(job.jobId, k, checkInMs);
+	for (let k = 0; k < MAX_CHECKS; k++) {
+		const arrived = await park.wait(jobId, k, jobCheckDelayMs(k, job.checkInSeconds));
 		const elapsed = (deps.stamp ? await deps.stamp(`jwait-${round}-${k}-now`) : deps.now()) - started;
 		// The park's own tick: heartbeat, restate the deadline, and read the cancel flag (Stop reaches a park through this).
 		if (!(await deps.tick({ until: started + JOB_PARK_MAX_MS }))) {
 			await park.end(k);
-			await deps.trace?.("job_park_woke", `Stopped by the owner while waiting on background job ${job.jobId}.`, { attempt: k + 1, jobId: job.jobId, source: "cancel" });
-			return { resume: false, result: { ...result, outcome: "cancelled", detail: `Stopped by you while waiting for background job ${job.jobId}.` } as R };
+			await deps.trace?.("job_park_woke", `Stopped by the owner while waiting on background job ${jobId}.`, { attempt: k + 1, jobId, source: "cancel" });
+			return { resume: false, result: { ...result, outcome: "cancelled", detail: `Stopped by you while waiting for background job ${jobId}.` } as R };
 		}
-		const check = await park.check(job.jobId, k);
-		const wake = judgeJobWake({ jobId: job.jobId, arrived, check, unknownInARow, elapsedMs: elapsed });
-		unknownInARow = wake.unknownInARow;
+		const check = await park.check(jobId, k);
+		const wake = judgeJobWake({ jobId, arrived, check, elapsedMs: elapsed });
 		if (!wake.done) continue;
 		// What woke the run, said as it was: the event, the check-in finding a recorded result the event never announced, or a bound.
 		const source = wake.terminal ? (arrived ? "event" : "check_in") : arrived ? "event_unrecorded" : "timeout";
-		await deps.trace?.("job_park_woke", `Woke from the park on background job ${job.jobId}: ${source}${wake.terminal ? ` (${wake.terminal.outcome})` : ""}.`, { attempt: k + 1, jobId: job.jobId, source, outcome: wake.terminal?.outcome ?? null, arrived });
+		await deps.trace?.("job_park_woke", `Woke from the park on background job ${jobId}: ${source}${wake.terminal ? ` (${wake.terminal.outcome})` : ""}.`, { attempt: k + 1, jobId, source, outcome: wake.terminal?.outcome ?? null, arrived, elapsedMs: elapsed });
 		let note = wake.resumeNote;
 		if (wake.terminal) {
-			const delivered = await park.deliver(job.jobId, k);
-			await deps.trace?.("job_result_delivered", `Background job ${job.jobId} result ${delivered ? "delivered to the run once" : "was already delivered earlier"}.`, { attempt: k + 1, jobId: job.jobId, outcome: wake.terminal.outcome, source, delivered });
-			if (!delivered) note = `The result of background job "${job.jobId}" was already delivered to this run earlier.`;
+			const delivered = await park.deliver(jobId, k);
+			await deps.trace?.("job_result_delivered", `Background job ${jobId} result ${delivered ? "delivered to the run once" : "was already delivered earlier"}.`, { attempt: k + 1, jobId, outcome: wake.terminal.outcome, source, delivered });
+			if (!delivered) note = `The result of background job "${jobId}" was already delivered to this run earlier.`;
 		}
 		await park.end(k);
-		await deps.announce(wake.finished ? `▶ Background job \`${job.jobId}\` finished — resuming.` : `▶ Resuming after waiting for background job \`${job.jobId}\`: it could not be confirmed finished.`);
+		await deps.announce(wake.finished ? `▶ Background job \`${jobId}\` finished — resuming.` : `▶ Resuming after waiting for background job \`${jobId}\`: it could not be confirmed finished.`);
 		return { resume: true, resumeNote: note };
 	}
-	await park.end(maxWakes);
-	return { resume: true, resumeNote: `The platform stopped waiting for background job "${job.jobId}". Look at its output yourself.` };
+	await park.end(MAX_CHECKS);
+	return { resume: true, resumeNote: `The platform stopped waiting for background job "${jobId}". Look at its output yourself.` };
 }
+
+/** A guard on the loop, far past what the 2-hour bound allows at the shortest intervals (about 25 check-ins at the default schedule). */
+const MAX_CHECKS = 200;

@@ -52,6 +52,7 @@ describe("what a runner-only sign-in may call", () => {
 			["GET", "/v1/instances/my/instances"],
 			["POST", "/v1/instances/abc/runtime"],
 			["POST", "/v1/instances/abc/runtime/heartbeat"],
+			["POST", "/v1/instances/abc/runtime/job-event"],
 			["GET", "/v1/instances/abc/runtime/status"],
 			["POST", "/v1/relay/abc/token"],
 			["GET", "/v1/relay/abc/status"],

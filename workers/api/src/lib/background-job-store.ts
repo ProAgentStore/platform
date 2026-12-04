@@ -65,6 +65,25 @@ export async function markJobDelivered(env: Pick<Env, "DB">, runId: string, jobI
 	return ((r.meta as { changes?: number } | undefined)?.changes ?? 0) === 1;
 }
 
+/**
+ * Write a job's terminal result, once. The update applies only while the row is still `running` (or absent), so the FIRST result wins and a duplicate or
+ * contradicting later one changes nothing. `source` is `event` (the runner reported it) or `reconcile` (a check-in read it off the runner).
+ */
+export async function writeJobResult(
+	env: Pick<Env, "DB">,
+	i: { runId: string; instanceId: string; userId: string; sessionId: string; jobId: string; outcome: JobOutcome; exitCode: number | null; summary: string | null; source: "event" | "reconcile"; now: number },
+): Promise<boolean> {
+	const r = await env.DB.prepare(
+		`INSERT INTO background_jobs (run_id, job_id, instance_id, user_id, session_id, status, exit_code, summary, source, started_at, ended_at)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+		 ON CONFLICT (run_id, job_id) DO UPDATE SET status = excluded.status, exit_code = excluded.exit_code, summary = excluded.summary, source = excluded.source, ended_at = excluded.ended_at
+		 WHERE background_jobs.status = 'running'`,
+	)
+		.bind(i.runId, i.jobId, i.instanceId, i.userId, i.sessionId, i.outcome, i.exitCode, i.summary, i.source, i.now)
+		.run();
+	return ((r.meta as { changes?: number } | undefined)?.changes ?? 0) === 1;
+}
+
 export type JobEventResult = { recorded: false; reason: string } | { recorded: true; signal: "woken" | "not_parked" | "gone" | "failed" };
 
 /**
@@ -91,15 +110,8 @@ export async function recordJobOutcome(
 			.bind(input.sessionId, input.instanceId, input.userId)
 			.first<{ run_id: string }>();
 		if (!run) return { recorded: false, reason: "no run is running on this session" };
-		const written = await env.DB.prepare(
-			`INSERT INTO background_jobs (run_id, job_id, instance_id, user_id, session_id, status, exit_code, summary, source, started_at, ended_at)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'event', ?9, ?9)
-			 ON CONFLICT (run_id, job_id) DO UPDATE SET status = excluded.status, exit_code = excluded.exit_code, summary = excluded.summary, source = 'event', ended_at = excluded.ended_at
-			 WHERE background_jobs.status = 'running'`,
-		)
-			.bind(run.run_id, jobId, input.instanceId, input.userId, input.sessionId, input.outcome, exitCode, summary, now)
-			.run();
-		if (((written.meta as { changes?: number } | undefined)?.changes ?? 0) !== 1) return { recorded: false, reason: "this job's result was already recorded" };
+		const written = await writeJobResult(env, { runId: run.run_id, instanceId: input.instanceId, userId: input.userId, sessionId: input.sessionId, jobId, outcome: input.outcome as JobOutcome, exitCode, summary, source: "event", now });
+		if (!written) return { recorded: false, reason: "this job's result was already recorded" };
 		const woke = await signal(env, run.run_id, jobId);
 		// The fact that a result arrived and what the signal did — never its text.
 		await logEvent(env, {

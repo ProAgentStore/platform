@@ -146,6 +146,8 @@ export interface EngineWaitState {
 	fallback?: FallbackRecord;
 	/** Ids of the engine presets this run has already run on and found spent (#1621), so a fallback chain never loops back. */
 	enginesTried?: string[];
+	/** The brain's last wait_for_job named no tracked job and was told which there are (#1736): a repeat is parked unverified, not refused again. */
+	jobRefused?: boolean;
 }
 
 /** The first model's whole story, kept so the run's ending can show the full chain of attempts (#1392). */

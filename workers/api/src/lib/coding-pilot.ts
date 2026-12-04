@@ -144,7 +144,7 @@ export const CODING_TOOLS = [
 		parameters: {
 			type: "object",
 			properties: {
-				jobId: { type: "string", description: "A short name for the job, e.g. the command or log file you started it with. It is how the platform recognises its completion." },
+				jobId: { type: "string", description: "The background task ID the CLI printed when it started the job (the ID after \"Command running in background with ID:\"). The platform matches it to a job the engine reported in this session; if only one is running it is used whatever you name it." },
 				why: { type: "string", description: "What the job is and what you will do when it ends." },
 				checkInSeconds: { type: "number", description: "ONLY if the CLI itself reported a monitor interval or next-check time (for example \"checking every 90s\"): that number of seconds. It is a hint for when the platform looks at the job, never when it will finish. Omit it otherwise." },
 			},
