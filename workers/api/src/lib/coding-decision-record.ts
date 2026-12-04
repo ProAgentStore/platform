@@ -226,7 +226,7 @@ export async function buildDecisionRecord(
 export async function buildEvidence(goal: {
 	objective: string;
 	standingInstructions?: string;
-	ownerDirectives?: Array<{ at: number; text?: string }>;
+	ownerDirectives?: Array<{ at: number; text?: string; questionId?: string }>;
 	scopeConstraints?: unknown[];
 	resumeNote?: string;
 	evidence?: EvidenceRef[];
@@ -249,6 +249,8 @@ export async function buildEvidence(goal: {
 	} else if (!answers.length && !handed.some((e) => e.kind === "owner_answer")) {
 		out.push({ kind: "owner_answer", state: "absent" });
 	} else {
+		// An applied answer rides every decision as a directive (#1389): in the prompt, by that door.
+		const viaDirective = new Set(directives.flatMap((d) => (d.questionId ? [d.questionId] : [])));
 		const given = new Map(handed.filter((e) => e.kind === "owner_answer" && e.id).map((e) => [e.id as string, e]));
 		const seen = new Set<string>();
 		for (const a of answers.filter((_, i) => i < MAX_ANSWERS)) {
@@ -257,11 +259,11 @@ export async function buildEvidence(goal: {
 			out.push({
 				kind: "owner_answer",
 				// `included` only when this round's prompt really carries it; an answer that exists but is not in this prompt says so.
-				state: h ? "included" : "not_in_prompt",
+				state: h || viaDirective.has(a.id) ? "included" : "not_in_prompt",
 				id: a.id,
 				at: a.answeredAt,
 				...(a.via ? { via: a.via } : {}),
-				...(h?.delivery ? { delivery: h.delivery } : {}),
+				...(h?.delivery ? { delivery: h.delivery } : viaDirective.has(a.id) ? { delivery: "directive" } : {}),
 				...(a.requestId ? { requestId: a.requestId } : {}),
 				...(a.appliedAt === null ? { detail: "recorded, not yet applied by a run" } : {}),
 			});

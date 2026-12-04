@@ -8,6 +8,7 @@
  * `workflow-step-names.test.ts`.
  */
 import type { WorkflowStep } from "cloudflare:workers";
+import { findAnsweredEquivalent } from "../../lib/coding-answered-questions.js";
 import { captureAndAnnounceQuestion, HUMAN_ONLY_WAIT_MS } from "../../lib/coder-question-sweep.js";
 import { markAnswerApplied } from "../../lib/coder-question-store.js";
 import { codingPauseStatus } from "../../lib/coding-answer.js";
@@ -226,6 +227,13 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 			// and the ticks of this park read `parkedAsk` to keep the question on the run.
 			parkedAsk = ask;
 			return runRetry(`ask-${round}`, async () => {
+				// A question this run (or its linked issue) already has an answer to is not asked again (#1389): the answer is marked applied (so it
+				// rides every later decision as a directive) and the park is skipped. Inside this step, so a replay returns what was decided then.
+				const prior = await findAnsweredEquivalent(env, { instanceId, userId, sessionId, runId: loopRunId ?? null, issue: ask.issue ? { repo: ask.issue.repo, number: ask.issue.number } : null }, { question: askAnnouncement(ask), options: ask.options }).catch(() => null);
+				if (prior) {
+					await markAnswerApplied(env, prior.id, loopRunId ?? null).catch(() => false);
+					return { duplicateOf: { questionId: prior.id, question: prior.question, answer: prior.answer, answeredAt: prior.answeredAt } };
+				}
 				const from = ask.options.length ? `from: ${ask.options.join(", ")}` : "";
 				const why = [ask.why, from].filter(Boolean).join(" — ");
 				await mirrorRuntimeEvent(env, instanceId, userId, {
@@ -245,6 +253,7 @@ export function makePauseEffects(ctx: PauseEffectsCtx): PauseEffects {
 				return captured ? { waitMs: captured.waitMs, humanMs: captured.humanMs, brain: captured.waitMs > HUMAN_ONLY_WAIT_MS, questionId: captured.question.id } : null;
 			}).then((w) => {
 				parkedQuestionId = (w as { questionId?: string } | null)?.questionId ?? null; // journalled, so a replay knows the row too
+				if ((w as { duplicateOf?: unknown } | null)?.duplicateOf) parkedAsk = null; // nothing is parked on it
 				return w;
 			});
 		},

@@ -267,6 +267,12 @@ export interface QuestionWait {
 	questionId?: string;
 }
 
+/** `ask` found the question already answered (#1389): nothing was published or parked, and this says which answer stands in for it. */
+function asDuplicateAnswer(v: unknown): { questionId: string; question: string; answer: string } | null {
+	const d = (v as { duplicateOf?: { questionId?: unknown; question?: unknown; answer?: unknown } } | null | undefined)?.duplicateOf;
+	return d && typeof d.questionId === "string" && typeof d.question === "string" && typeof d.answer === "string" ? { questionId: d.questionId, question: d.question, answer: d.answer } : null;
+}
+
 /** What `ask` returned, when it is a {@link QuestionWait} — a publish-only `ask` returns nothing. */
 function asQuestionWait(v: unknown): QuestionWait | null {
 	const w = v as Partial<QuestionWait> | null | undefined;
@@ -341,7 +347,16 @@ async function waitForHuman(deps: PauseDeps, input: { round: number; result: Cod
 	// A QUESTION is published as one (#960): its event on the card and its park on the run, before the
 	// pushes below point anyone at it. Best-effort for the same reason the card is — a lost event is a
 	// visibility bug; failing the pause is a work bug.
-	const wait = cardId && deps.ask ? asQuestionWait(await deps.ask({ question: label, options, why: reason === "needs_input" ? (result.detail ?? "") : "", field: result.fieldNeeded ?? label, taskId: cardId, ...(result.fullQuestion ? { fullQuestion: result.fullQuestion } : {}), ...(result.parts?.length ? { parts: result.parts } : {}), ...(issue ? { issue } : {}), issueStatus: source.status }).catch(() => undefined)) : null;
+	const asked = cardId && deps.ask ? await deps.ask({ question: label, options, why: reason === "needs_input" ? (result.detail ?? "") : "", field: result.fieldNeeded ?? label, taskId: cardId, ...(result.fullQuestion ? { fullQuestion: result.fullQuestion } : {}), ...(result.parts?.length ? { parts: result.parts } : {}), ...(issue ? { issue } : {}), issueStatus: source.status }).catch(() => undefined) : undefined;
+	// Already answered (#1389): this question repeats one the run has an answer to, so nothing was published and nothing parks. The takeover
+	// opened above is closed, and the run continues with the answer it already has — said, not asked again.
+	const repeat = asDuplicateAnswer(asked);
+	if (repeat) {
+		await deps.endTakeover().catch(() => undefined);
+		await deps.trace?.("question_already_answered", `Not asked again: "${clipMarked(label, 160, { within: true })}" repeats a question the owner already answered (${repeat.questionId}).`, { attempt: 0, questionId: repeat.questionId });
+		return { resume: true, resumeNote: `You asked this already, and the owner answered it: "${clipMarked(repeat.question, 240, { within: true })}" → ${clipMarked(repeat.answer, 600, { within: true })}. Continue with that answer; do not ask it again.`, answerQuestionId: repeat.questionId };
+	}
+	const wait = asQuestionWait(asked);
 	const giveUpMs = Math.max(HANDOFF_GIVE_UP_MS, wait?.waitMs ?? 0);
 	const minutes = Math.round((wait?.brain ? wait.humanMs : giveUpMs) / 60_000);
 	// #1076: a captured question PARKS — no compute, no deadline worth racing — rather than polling.
@@ -446,7 +461,8 @@ async function waitForHuman(deps: PauseDeps, input: { round: number; result: Cod
 function answerHint(result: CodingResult, options: string[], value: string | undefined): string | undefined {
 	if (!value) return undefined;
 	if (result.outcome === "stuck") return `The owner answered your request for help ("${result.detail?.trim() || "this step"}"): ${value}`;
-	if (!result.fieldNeeded) return undefined;
+	// Never dropped (#1389): a `needs_input` with no field name is still put to the owner as "a value", so its answer is delivered as given.
+	if (!result.fieldNeeded) return `The owner answered your request for a value: ${value}`;
 	return options.length ? `The owner answered your question "${result.fieldNeeded}": ${value}` : `${result.fieldNeeded}: ${value}`;
 }
 

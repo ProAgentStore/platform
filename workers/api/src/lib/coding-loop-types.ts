@@ -29,7 +29,7 @@ export interface CodingGoal {
 	/** The OWNER's standing rules (instance + repo), re-read before every decision (#1015). */
 	standingInstructions?: string;
 	/** What the owner sent this session during the run, oldest first, re-read every decision (#1015). */
-	ownerDirectives?: Array<{ text: string; at: number; delivery: string; processed: boolean }>;
+	ownerDirectives?: Array<{ text: string; at: number; delivery: string; processed: boolean; /** The question an applied owner ANSWER answers (#1389); absent on a message the owner sent. */ questionId?: string }>;
 	/** What those rules and EVERY directive of the run still require, derived per decision and enforced on each action (#1019). */
 	scopeConstraints?: ScopeConstraint[];
 	/** Live free-text message the user sent while the agent was paused/stuck. */

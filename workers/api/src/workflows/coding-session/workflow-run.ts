@@ -490,7 +490,7 @@ export async function runCodingSessionWorkflow(env: Env, event: WorkflowEvent<Co
 			// refreshed only when the run decided, so a send that followed a newer owner restriction — the one recovery turn above
 			// all, which goes to a replacement engine with the objective — stated "CONSTRAINTS IN FORCE NOW" without it.
 			const fresh = (await runRetry(`${label}-constraints`, async () => {
-				await refreshGoalConstraints(env, goal, { instanceId, userId, repoId, sessionId, runStartedAt });
+				await refreshGoalConstraints(env, goal, { instanceId, userId, repoId, sessionId, runStartedAt, runId: event.payload.loopRunId ?? null });
 				return goal.scopeConstraints ?? null;
 			})) as ScopeConstraint[] | null;
 			if (fresh) goal.scopeConstraints = fresh;

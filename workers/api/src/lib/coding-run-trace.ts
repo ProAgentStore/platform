@@ -70,6 +70,8 @@ export type CodingRunEvent =
 	/** A job's result was recorded and what the signal did — not its text (#1736). */
 	| "coding.run.job_result_recorded"
 	/** A coordinator decision: the action, a reason code, and which evidence the prompt actually had — ids and states, never text (#1743). */
+	/** A question the run was about to park on repeats one the owner already answered: nothing was asked, the answer stands (#1389). */
+	| "coding.run.question_already_answered"
 	| "coding.run.decision"
 	/** What the platform then did about that decision, joined by `decisionId` (#1743). */
 	| "coding.run.decision_outcome"

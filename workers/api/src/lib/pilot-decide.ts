@@ -61,7 +61,7 @@ export async function pilotDecide(env: Env, input: PilotDecideInput, opts: { pol
 					// Read inside the journalled decision attempt; old runs retain their recorded decisions.
 					input.params.goal.pilotModel = await readPilotModel(env, input.instanceId, input.userId);
 					// The owner's standing rules and latest directives, fresh for THIS attempt (#1015).
-					const ctx = { instanceId: input.instanceId, userId: input.userId, repoId: input.repoId, sessionId: input.sessionId, runStartedAt: input.runStartedAt };
+					const ctx = { instanceId: input.instanceId, userId: input.userId, repoId: input.repoId, sessionId: input.sessionId, runStartedAt: input.runStartedAt, runId: loopRunId ?? null };
 					await refreshGoalConstraints(env, input.params.goal, ctx);
 					const decided = await decideCodingAction(env, input.userId, input.params, { kind: "coding", instanceId: input.instanceId, traceId }, deadlines);
 					// …and AGAIN once the provider has answered (#1019). A generation takes seconds to minutes, and a
