@@ -14,6 +14,8 @@ import type { Env } from "../types.js";
  * / how did it turn out"). All access is owner-scoped at the route layer.
  */
 
+const FEED_TYPES: ReadonlySet<string> = new Set(["chat_user", "chat_assistant", "terminal", "command", "brain", "outcome", "system", "usage", "decision", "decision_outcome"]);
+
 export type TimelineType =
 	| "chat_user"
 	| "chat_assistant"
@@ -425,7 +427,7 @@ async function anchorAt(env: Env, sessionId: string, since: number): Promise<Eng
  */
 export async function loadTimelineFeed(
 	env: Env,
-	args: { sessionId: string; sinceSeq?: number; before?: number; limit?: number },
+	args: { sessionId: string; sinceSeq?: number; before?: number; limit?: number; /** Only rows of these types (#1743): the decisions page reads `decision` + `decision_outcome` and nothing else. */ types?: readonly TimelineType[] },
 ): Promise<TimelineFeed> {
 	// Refused rather than resolved by precedence: the two arms answer opposite questions, and a
 	// caller that sent both has a bug this would otherwise hide behind a plausible-looking page.
@@ -435,6 +437,8 @@ export async function loadTimelineFeed(
 	const limit = Math.max(1, Math.min(FEED_MAX_LIMIT, args.limit ?? FEED_DEFAULT_LIMIT));
 	// `undefined` and `0` are DIFFERENT: `since=0` is an explicit "poll me from the beginning" and
 	// must stay on the forward arm, while an absent cursor is the one that now means "the newest".
+	// Types come from a closed list, never from the caller's text, so the clause is built from names this file defines.
+	const typeClause = args.types?.length ? ` AND type IN (${args.types.filter((t) => FEED_TYPES.has(t)).map((t) => `'${t}'`).join(",")})` : "";
 	const forward = args.sinceSeq !== undefined;
 	const since = forward && Number.isFinite(args.sinceSeq) && (args.sinceSeq as number) > 0 ? (args.sinceSeq as number) : 0;
 	const before = Number.isFinite(args.before) && (args.before as number) > 0 ? (args.before as number) : Number.MAX_SAFE_INTEGER;
@@ -442,12 +446,12 @@ export async function loadTimelineFeed(
 	// One row over the limit, purely to answer `hasMore` without a second COUNT query.
 	const { results } = forward
 		? await env.DB.prepare(
-				"SELECT seq, type, content, created_at FROM coding_timeline WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+				`SELECT seq, type, content, created_at FROM coding_timeline WHERE session_id = ?1 AND seq > ?2${typeClause} ORDER BY seq ASC LIMIT ?3`,
 			)
 				.bind(args.sessionId, since, limit + 1)
 				.all<Row>()
 		: await env.DB.prepare(
-				"SELECT seq, type, content, created_at FROM coding_timeline WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+				`SELECT seq, type, content, created_at FROM coding_timeline WHERE session_id = ?1 AND seq < ?2${typeClause} ORDER BY seq DESC LIMIT ?3`,
 			)
 				.bind(args.sessionId, before, limit + 1)
 				.all<Row>();

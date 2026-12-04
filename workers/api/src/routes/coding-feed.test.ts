@@ -613,4 +613,51 @@ describe("coordinator decisions on the feed (#1743)", () => {
 		const one = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-same&decision_id=d%3Asame`)).json()) as Page;
 		expect(one.decisions).toEqual(page.decisions);
 	});
+
+	// ── The Console reads this arm (#1743): decisions of a session, joined, with no terminal or chat rows ──
+	type OnlyPage = { decisions: Array<{ decisionId: string; state: string; outcome: { receipt?: string; error?: { class: string } } | null }>; nextSeq: number; hasMore: boolean; sessionId: string; events?: unknown };
+
+	it("`decisions_only` returns the session's decisions joined with their outcomes and nothing else — a HISTORICAL decision with no card line included", async () => {
+		seedSession("csess-h", "ended", "2026-08-15 09:00:00");
+		await append("csess-h", "terminal", "a long pane ".repeat(50));
+		await append("csess-h", "chat_user", "hello");
+		// Rows written directly, as a decision made before the card lines existed: there is no action entry for it anywhere.
+		await append("csess-h", "decision", JSON.stringify({ v: 1, decisionId: "d:old:s110-decide", runId: "run-old", round: 1, at: 1_780_000_000_000, action: "send_instruction", reasonCode: "resumed_with_owner_answer", reason: "the owner chose B", reasonSource: "tool_reason", evidence: [{ kind: "owner_answer", state: "included", id: "q1", via: "mcp", requestId: "req-1" }] }));
+		await append("csess-h", "decision_outcome", JSON.stringify({ v: 1, decisionId: "d:old:s110-decide", at: 1_780_000_000_050, state: "ok", receipt: "accepted" }));
+		await append("csess-h", "decision", JSON.stringify({ v: 1, decisionId: "d:old:s111-decide", runId: "run-old", round: 2, at: 1_780_000_000_100, action: "send_instruction", reasonCode: "continue_work", reason: null, reasonSource: "absent", evidence: [] }));
+		await append("csess-h", "decision_outcome", JSON.stringify({ v: 1, decisionId: "d:old:s111-decide", at: 1_780_000_000_150, state: "failed", error: { class: "RunnerError", message: "runner refused" } }));
+		const body = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-h&decisions_only=1&since=0`)).json()) as OnlyPage;
+		expect(body.events).toBeUndefined();
+		expect(body.decisions.map((d) => [d.decisionId, d.state])).toEqual([["d:old:s110-decide", "ok"], ["d:old:s111-decide", "failed"]]);
+		expect(body.decisions[0].outcome?.receipt).toBe("accepted");
+		expect(body.decisions[1].outcome?.error?.class).toBe("RunnerError");
+		// The same decision id the MCP-facing feed returns for the same session.
+		const feed = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-h`)).json()) as Page;
+		expect(feed.decisions?.map((d) => d.decisionId)).toEqual(body.decisions.map((d) => d.decisionId));
+	});
+
+	it("pages by `since`: a poll after the last page returns only what is new, and an outcome that arrives later updates its decision", async () => {
+		seedSession("csess-poll", "active", "2026-08-15 09:00:00");
+		await decide("csess-poll", "d:poll:1", 1);
+		const first = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-poll&decisions_only=1&since=0`)).json()) as OnlyPage;
+		expect(first.decisions.map((d) => [d.decisionId, d.state])).toEqual([["d:poll:1", "running"]]);
+		await recordDecisionOutcome(env, ctxFor("csess-poll"), { v: 1, decisionId: "d:poll:1", at: 1_780_000_000_200, state: "ok", receipt: "accepted" });
+		await decide("csess-poll", "d:poll:2", 2, { state: "unconfirmed", receipt: "unknown" });
+		const next = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-poll&decisions_only=1&since=${first.nextSeq}`)).json()) as OnlyPage;
+		// d:poll:1 returns again — with its outcome joined (an outcome-only page still resolves its decision) — and d:poll:2 is new.
+		expect(Object.fromEntries(next.decisions.map((d) => [d.decisionId, d.state]))).toEqual({ "d:poll:1": "ok", "d:poll:2": "unconfirmed" });
+		const empty = (await (await get(`/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-poll&decisions_only=1&since=${next.nextSeq}`)).json()) as OnlyPage;
+		expect(empty.decisions).toEqual([]);
+		expect(empty.nextSeq).toBe(next.nextSeq);
+	});
+
+	it("`decisions_only` is owner-scoped: another owner gets a 404 and none of the decisions", async () => {
+		seedSession("csess-own2", "active", "2026-08-15 09:00:00");
+		await decide("csess-own2", "d:private", 1, { state: "ok", receipt: "accepted" });
+		seedTenant(d1, { userId: "user-2", instanceIds: ["inst-2"] });
+		const token = await signSession("user-2", SECRET, { roles: ["user"] });
+		const res = await app().fetch(new Request(`https://api.test/v1/instances/${INSTANCE}/coding/timeline?session_id=csess-own2&decisions_only=1&since=0`, { headers: { Authorization: `Bearer ${token}` } }), env);
+		expect(res.status).toBe(404);
+		expect(await res.text()).not.toContain("d:private");
+	});
 });

@@ -15,9 +15,12 @@ Both also appear in the run trace as `coding.run.decision` and `coding.run.decis
 
 `GET /v1/instances/:id/coding/timeline` (MCP `coding_loop_trace` and `coding_timeline`) returns, beside `events`, a `decisions[]` array for the decisions on the
 page: each decision joined with its outcome by `decisionId` — whichever page the outcome is on — and the same object for `?decision_id=` (one decision).
-The Console's run page shows the same decisions in its Action log: one line when a decision is made and one for its outcome, each with a "Decision details"
-toggle that opens that object by the same id (`ref` is `<sessionId>~<decisionId>`). Both read the owner's own data through the same owner check: another
-owner's instance is a 404.
+The Console's run page shows the same decisions in its Action log. It does not depend on card lines having been written: it pages the session's own
+decisions from `GET …/coding/timeline?session_id=…&decisions_only=1&since=<cursor>` (the same cursors, byte budget and owner check as the feed, decision and
+outcome rows only), so a decision made before card lines existed is shown, with its outcome joined by id. Each decision is one row with a "Decision details"
+toggle; the stored decision/outcome card lines (`ref` is `<sessionId>~<decisionId>`) are replaced by that joined row when the timeline holds the decision.
+The page is for a coding run's own card (`csess-<sessionId>`); another kind of card names no session and shows its stored lines only. Another owner's
+instance is a 404.
 
 A joined decision has `state`: `running` (no outcome yet, run still going), `ok`, `failed`, `unconfirmed` (delivery could not be confirmed — not success),
 `handed_off`, or `outcome_missing` (the run ended with no outcome recorded — not success). `gaps[]` names, from a closed vocabulary, what the record cannot say:

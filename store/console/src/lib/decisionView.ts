@@ -62,6 +62,38 @@ export interface DecisionsResponse {
 	decisions: DecisionView[];
 }
 
+/** `GET …/coding/timeline?decisions_only=1` — a page of the session's decisions, each joined with its outcome. Pages by `since` (forward) with `nextSeq`. */
+export interface DecisionsPage {
+	sessionId: string;
+	sessionStatus: string;
+	decisions: DecisionView[];
+	nextSeq: number;
+	hasMore: boolean;
+}
+
+/** A coding run's card is `csess-<sessionId>`; any other card has no session this read can name. */
+export function sessionIdOfCard(taskId: string | undefined): string | null {
+	if (!taskId?.startsWith("csess-") || taskId.length <= "csess-".length) return null;
+	return taskId.slice("csess-".length);
+}
+
+/** The decisions page for a session, from a cursor: what the run page reads, so decisions made before their card lines existed still show. */
+export const decisionsPagePath = (instanceId: string, sessionId: string, since: number, limit = 50): string =>
+	`/v1/instances/${instanceId}/coding/timeline?session_id=${encodeURIComponent(sessionId)}&decisions_only=1&since=${since}&limit=${limit}`;
+
+/** The newest read of a decision replaces an older one: a decision first seen `running` is replaced when its outcome arrives. */
+export function mergeDecisions(prev: ReadonlyMap<string, DecisionView>, next: readonly DecisionView[]): Map<string, DecisionView> {
+	const out = new Map(prev);
+	for (const d of next) out.set(d.decisionId, d);
+	return out;
+}
+
+/** One log line for a joined decision, in the Action log's own shape (status, time, words). */
+export function decisionLogLine(d: DecisionView): { id: string; ts: string; status: "running" | "ok" | "error" | "skipped"; summary: string } {
+	const status = d.state === "failed" ? "error" : d.state === "running" ? "running" : d.state === "unconfirmed" || d.state === "outcome_missing" ? "skipped" : "ok";
+	return { id: `decision:${d.decisionId}`, ts: new Date(d.at).toISOString(), status, summary: `${ACTION_LABEL[d.action] ?? d.action} (${d.reasonCode}) — ${STATE_LABEL[d.state].label}` };
+}
+
 export type Tone = "running" | "ok" | "error" | "warn" | "muted";
 
 /** One word for the state, and how it should look. `unconfirmed` and `outcome_missing` are never styled as success. */

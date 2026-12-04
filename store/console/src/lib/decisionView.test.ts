@@ -2,7 +2,7 @@
  * #1743 — how the Console words a coordinator decision. Pure: the same joined object MCP returns, turned into text. Synthetic fixtures only.
  */
 import { describe, expect, it } from "vitest";
-import { type DecisionView, GAP_LABEL, STATE_LABEL, decisionPath, evidenceLine, gapText, linkedCallLine, linkedCallTone, outcomeLine, parseDecisionRef } from "./decisionView";
+import { type DecisionView, GAP_LABEL, STATE_LABEL, decisionLogLine, decisionPath, decisionsPagePath, evidenceLine, gapText, linkedCallLine, linkedCallTone, mergeDecisions, outcomeLine, parseDecisionRef, sessionIdOfCard } from "./decisionView";
 
 const view = (over: Partial<DecisionView> = {}): DecisionView => ({
 	decisionId: "d:run-1:s3-decide",
@@ -73,5 +73,33 @@ describe("a decision ref opens the same decision the API returns", () => {
 	});
 	it("builds the one-decision read path, encoded", () => {
 		expect(decisionPath("inst-1", { sessionId: "csess_1", decisionId: "d:run-1:s3-decide" })).toBe("/v1/instances/inst-1/coding/timeline?session_id=csess_1&decision_id=d%3Arun-1%3As3-decide");
+	});
+});
+
+describe("the run page reads the session's decisions (#1743)", () => {
+	it("a coding run's card names its session; any other card names none", () => {
+		expect(sessionIdOfCard("csess-csess_15cb498c-1616-4fb9-905b-963d9b8163c9")).toBe("csess_15cb498c-1616-4fb9-905b-963d9b8163c9");
+		for (const other of [undefined, "", "csess-", "task-1", "abc-csess-x"]) expect(sessionIdOfCard(other)).toBeNull();
+	});
+	it("pages the decisions of that session from a cursor", () => {
+		expect(decisionsPagePath("inst-1", "csess_1", 0)).toBe("/v1/instances/inst-1/coding/timeline?session_id=csess_1&decisions_only=1&since=0&limit=50");
+		expect(decisionsPagePath("inst-1", "csess_1", 79311, 20)).toContain("since=79311&limit=20");
+	});
+	it("a later read of a decision replaces the earlier one (running becomes done) and never duplicates it", () => {
+		const running = view({ state: "running", outcome: null });
+		const first = mergeDecisions(new Map(), [running, view({ decisionId: "d2" })]);
+		const merged = mergeDecisions(first, [view({ state: "ok" })]);
+		expect([...merged.keys()]).toEqual(["d:run-1:s3-decide", "d2"]);
+		expect(merged.get("d:run-1:s3-decide")?.state).toBe("ok");
+		expect(first.get("d:run-1:s3-decide")?.state).toBe("running");
+	});
+	it("a log line says what was done and how it ended, in the log's own statuses — unconfirmed and outcome_missing are never ok", () => {
+		expect(decisionLogLine(view())).toMatchObject({ id: "decision:d:run-1:s3-decide", status: "ok" });
+		expect(decisionLogLine(view()).summary).toBe("Sent an instruction to the coding engine (resumed_with_owner_answer) — Done");
+		expect(decisionLogLine(view({ state: "failed" })).status).toBe("error");
+		expect(decisionLogLine(view({ state: "running", outcome: null })).status).toBe("running");
+		expect(decisionLogLine(view({ state: "unconfirmed" })).status).toBe("skipped");
+		expect(decisionLogLine(view({ state: "outcome_missing", outcome: null })).status).toBe("skipped");
+		expect(decisionLogLine(view({ at: 1_780_000_000_000 })).ts).toBe("2026-05-28T20:26:40.000Z");
 	});
 });

@@ -1,7 +1,7 @@
 import MarkdownText from "./MarkdownText";
 import DecisionDetail from "./DecisionDetail";
-import { type DecisionView, type DecisionsResponse, decisionPath, parseDecisionRef } from "../lib/decisionView";
-import { useCallback, useEffect, useState } from "react";
+import { type DecisionView, type DecisionsPage, type DecisionsResponse, decisionLogLine, decisionPath, decisionsPagePath, mergeDecisions, parseDecisionRef, sessionIdOfCard } from "../lib/decisionView";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@proagentstore/sdk/client";
 import { usePolling } from "@proagentstore/sdk/hooks";
 
@@ -76,13 +76,47 @@ export function DecisionToggle({ instanceId, refId }: { instanceId: string; refI
 	);
 }
 
+/** One decision as a log row (#1743), with its details inline: the view is already in hand, so opening it costs no request. */
+function DecisionRow({ view }: { view: DecisionView }) {
+	const [open, setOpen] = useState(false);
+	return (
+		<div>
+			<button type="button" onClick={() => setOpen(!open)} className="text-2xs text-accent underline min-h-11 sm:min-h-0" aria-expanded={open}>
+				{open ? "▾ Hide decision details" : "▸ Decision details"}
+			</button>
+			{open && <DecisionDetail d={view} />}
+		</div>
+	);
+}
+
 export default function ActionLog({ instanceId, taskId, running }: { instanceId: string; taskId: string; running: boolean }) {
 	const [entries, setEntries] = useState<ActionEntry[]>([]);
 	const [cursor, setCursor] = useState<string | null>(null);
 	const [hasMore, setHasMore] = useState(false);
 	const [total, setTotal] = useState(0);
 	const [error, setError] = useState("");
+	// The coordinator's decisions for a coding run's card (#1743), read from the owner-scoped decision timeline — not from stored card lines, so a
+	// decision made before its lines existed (or whose lines were never written) is still here, with its outcome joined by id.
+	const sessionId = sessionIdOfCard(taskId);
+	const [decisions, setDecisions] = useState<Map<string, DecisionView>>(new Map());
+	const [decisionError, setDecisionError] = useState("");
+	const decisionCursor = useRef(0);
 	const base = `/v1/instances/${instanceId}/tasks/${encodeURIComponent(taskId)}/actions?limit=50`;
+
+	const fetchDecisions = useCallback(async () => {
+		if (!sessionId) return;
+		try {
+			for (let page = 0; page < 10; page++) {
+				const r = await api<DecisionsPage>(decisionsPagePath(instanceId, sessionId, decisionCursor.current));
+				if (r.decisions.length) setDecisions((prev) => mergeDecisions(prev, r.decisions));
+				decisionCursor.current = Math.max(decisionCursor.current, r.nextSeq);
+				if (!r.hasMore) break;
+			}
+			setDecisionError("");
+		} catch (e) {
+			setDecisionError(e instanceof Error ? e.message : String(e));
+		}
+	}, [instanceId, sessionId]);
 
 	const fetchFrom = useCallback(
 		async (from: string | null) => {
@@ -109,15 +143,42 @@ export default function ActionLog({ instanceId, taskId, running }: { instanceId:
 		void fetchFrom(null);
 	}, [fetchFrom]);
 
+	useEffect(() => {
+		setDecisions(new Map());
+		decisionCursor.current = 0;
+		void fetchDecisions();
+	}, [fetchDecisions]);
+
 	// Live: once the whole log is loaded, poll from its tail while the task is still running.
-	usePolling(() => fetchFrom(cursor), 3000, running && !hasMore);
+	usePolling(
+		() => {
+			void fetchDecisions();
+			return fetchFrom(cursor);
+		},
+		3000,
+		running && !hasMore,
+	);
+
+	// One list, oldest first: the card's lines, with each decision the timeline holds shown ONCE, joined with its outcome — the stored decision/outcome
+	// lines for it (written since #1743 shipped) are replaced by that joined row; a stored line for a decision the timeline does not hold is kept.
+	const rows = useMemo(() => {
+		const known = new Set(decisions.keys());
+		const kept = entries.filter((e) => !(e.actionType === "decision" && known.has(parseDecisionRef(e.ref)?.decisionId ?? "")));
+		const fromDecisions = [...decisions.values()].map((view) => {
+			const line = decisionLogLine(view);
+			const entry: ActionEntry = { id: line.id, ts: line.ts, actor: "coordinator", actionType: "decision", summary: line.summary, status: line.status, artifacts: [] };
+			return { entry, view };
+		});
+		return [...kept.map((entry) => ({ entry, view: null as DecisionView | null })), ...fromDecisions].sort((a, b) => Date.parse(a.entry.ts) - Date.parse(b.entry.ts));
+	}, [entries, decisions]);
 
 	return (
 		<div className="text-xs">
 			{error && <p className="text-danger mb-1">Could not load the action log: {error}</p>}
-			{!error && entries.length === 0 && <p className="text-muted-soft">No actions recorded on this card yet.</p>}
+			{decisionError && <p className="text-danger mb-1">Could not load the coordinator's decisions: {decisionError}</p>}
+			{!error && rows.length === 0 && <p className="text-muted-soft">No actions recorded on this card yet.</p>}
 			<ol className="space-y-1">
-				{entries.map((e) => (
+				{rows.map(({ entry: e, view }) => (
 					<li key={e.id} className="flex gap-2 items-start">
 						<span className={`w-4 shrink-0 text-center ${STATUS_CLASS[e.status]}`} title={e.status}>
 							{STATUS_ICON[e.status]}
@@ -129,7 +190,7 @@ export default function ActionLog({ instanceId, taskId, running }: { instanceId:
 								<span>{e.actor}</span>
 							</div>
 							<MarkdownText text={e.summary} />
-							{e.actionType === "decision" && e.ref && <DecisionToggle instanceId={instanceId} refId={e.ref} />}
+							{view ? <DecisionRow view={view} /> : e.actionType === "decision" && e.ref && <DecisionToggle instanceId={instanceId} refId={e.ref} />}
 							{e.artifacts.length > 0 && (
 								<div className="flex flex-wrap gap-2 text-2xs">
 									{e.artifacts.map((a) => (

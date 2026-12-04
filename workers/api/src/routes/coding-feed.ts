@@ -152,6 +152,18 @@ export function registerFeedRoutes(codingRoutes: Hono<{ Bindings: Env }>): void 
 				freshness: snapshotFreshness(page.entries, Date.now()),
 			});
 		}
+		// `?decisions_only=1` — just the coordinator decisions of this session, joined with their outcomes (#1743): what the Console's run page pages, so
+		// it works on decisions made before their card lines existed. The same cursors, byte budget and owner check as the feed; no terminal or chat rows.
+		if (c.req.query("decisions_only") === "1") {
+			let only: Awaited<ReturnType<typeof loadTimelineFeed>>;
+			try {
+				only = await loadTimelineFeed(c.env, { sessionId: session.id, sinceSeq: num("since"), before: num("before"), limit: num("limit"), types: ["decision", "decision_outcome"] });
+			} catch (err) {
+				throw new HttpError(400, err instanceof Error ? err.message : "Bad cursor");
+			}
+			const joined = await decisionViews(c.env, { sessionId: session.id, userId: uid, events: only.events, runActive: session.status === "active" });
+			return c.json({ runId: run?.runId ?? null, sessionId: session.id, sessionStatus: session.status, decisions: joined, nextSeq: only.nextSeq, hasMore: only.hasMore, ...(only.oldestSeq !== undefined ? { oldestSeq: only.oldestSeq } : {}) });
+		}
 		// `since` and `before` are opposite directions and `loadTimelineFeed` refuses both at once;
 		// surfaced as a 400 rather than a 500 because it is the caller's mistake, not the server's.
 		let feed: Awaited<ReturnType<typeof loadTimelineFeed>>;
