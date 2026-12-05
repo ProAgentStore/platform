@@ -151,11 +151,11 @@ export default defineConfig({
 					sequence: { groupOrder: 0 },
 					// Real-schema and assembled-route checks can exceed Vitest's 5s test / 10s hook
 					// defaults when this shared machine is busy (#1360). Keep a finite budget.
-					// A windows-2022 runner is several times slower than ubuntu on the same work (every real-schema
-					// file replays the whole migration history; the full suite takes ~2.5h there, #1723), and the
-					// 30s budget failed tests that only needed longer, not tests that hung. A real hang still fails.
-					testTimeout: process.platform === "win32" ? 120_000 : 30_000,
-					hookTimeout: process.platform === "win32" ? 120_000 : 30_000,
+					// The same budget on every OS. A windows-2022 runner once needed 120s here, but the cause was fsync on
+					// the per-test SQLite files (14.5 ms per commit there vs 0.03 with the test durability in d1-sqlite.ts),
+					// measured in #1726; with that fixed the slowest unit test on Windows is well inside 30s.
+					testTimeout: 30_000,
+					hookTimeout: 30_000,
 				},
 			},
 			{

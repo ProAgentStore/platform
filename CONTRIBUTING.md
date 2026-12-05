@@ -78,6 +78,12 @@ The whole suite runs on a real Windows runner with the manually dispatched workf
 report and console log. Pass `args` to split it (a path filter, or `--exclude`). The checkout is LF on every OS
 (`.gitattributes`), and the job sets `core.autocrlf=false` because tests compare what git writes byte for byte.
 
+Two more manually dispatched Windows diagnostics: `Windows measure` (`windows-measure.yml`, with `scripts/bench-real-schema.mjs`)
+times the real-schema test database under each SQLite durability setting, and `Windows locks` (`windows-locks.yml`) runs the
+named engine test files with `PAGS_DIAG_LOG` set so that any temp directory the removal cannot delete is listed with `handle.exe`
+(#1726, #1727). Windows will not delete a directory a running process has as its working directory, and Node's `rmSync`
+retry options did not wait it out there, so the test helpers retry the removal themselves and fail if it stays locked.
+
 The `scripts/fail-before.mjs` apply/restore helper remains POSIX-only: native Windows
 cannot preserve its exact permission-bit contract. Windows calls refuse before changing
 files or recovery journals; restore still requires the original repository identity in a

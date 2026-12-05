@@ -41,7 +41,7 @@ jobs:
         run: node scripts/bench-real-schema.mjs
       # One step per setting, each allowed to fail: with fsync on, vitest reports "Timeout calling onTaskUpdate" as an unhandled error and
       # exits 1 even though every test passed, which must not stop the later settings from being measured.
-      - name: "Real-schema files: synchronous OFF, journal DELETE (what main runs today)"
+      - name: "Real-schema files: synchronous OFF, journal DELETE (previous default)"
         continue-on-error: true
         run: |
           SECONDS=0
@@ -53,7 +53,7 @@ jobs:
           SECONDS=0
           PAGS_D1_SYNC=OFF PAGS_D1_JOURNAL=WAL pnpm exec vitest run --project unit $FILES 2>&1 | tail -25
           echo "WALL off+wal: ${SECONDS}s"
-      - name: "Real-schema files: synchronous OFF, journal MEMORY"
+      - name: "Real-schema files: synchronous OFF, journal MEMORY (current default)"
         continue-on-error: true
         run: |
           SECONDS=0

@@ -84,17 +84,20 @@ export function migrationSchemaDb(): DatabaseSync {
 }
 
 /**
- * A test database lives for one test and is thrown away, so it never needs to survive a crash. With SQLite's default (FULL) every autocommit
- * statement fsyncs, which a Windows CI disk is slow at: history-retrieval.test.ts (1,200 rows inserted one by one) timed out at 120s there
- * (#1723; fsync is the suspected cause, not measured). The statements, their results and the schema are unchanged.
+ * A test database lives for one test and is thrown away, so it never needs to survive a crash: no fsync, and the rollback journal in
+ * memory instead of a file created and deleted on every commit. Measured on a windows-2022 runner (#1726, `scripts/bench-real-schema.mjs`,
+ * median of 3, ms per autocommit single-row insert): FULL+DELETE (SQLite's default) 14.5, OFF+DELETE 1.6, OFF+WAL 0.01, OFF+MEMORY 0.03.
+ * The four real-schema test files that were slowest there ran in 128s (two of them, fsync on), 19s (OFF+DELETE) and 7s (OFF+MEMORY).
+ * MEMORY rather than WAL: it leaves no `-wal`/`-shm` files for the exit sweep below to miss, and ROLLBACK still works. The statements, their
+ * results and the schema are unchanged. Copying the template (1.3), hashing the migrations (1.1) and opening a clone (2.6) are not what costs.
  */
-// MEASUREMENT KNOBS (#1726), removed once the numbers are in.
-const NO_FSYNC = `PRAGMA synchronous = ${process.env.PAGS_D1_SYNC ?? "OFF"}; PRAGMA journal_mode = ${process.env.PAGS_D1_JOURNAL ?? "DELETE"}`;
+// The manual Windows measurement workflow still compares durability settings; keep its overrides while using MEMORY by default.
+const TEST_DURABILITY = `PRAGMA synchronous = ${process.env.PAGS_D1_SYNC ?? "OFF"}; PRAGMA journal_mode = ${process.env.PAGS_D1_JOURNAL ?? "MEMORY"}`;
 
 /** Shared by `migrationSchemaDb` (`:memory:`) and the template builder (a real path). */
 function buildMigratedDb(location: string): DatabaseSync {
 	const db = new DatabaseSync(location);
-	db.exec(NO_FSYNC);
+	db.exec(TEST_DURABILITY);
 	for (const [name, sql] of migrationSources()) {
 		try {
 			db.exec(sql);
@@ -248,7 +251,7 @@ export function realSchemaD1(): RealSchemaD1 {
 	const clonePath = join(SCHEMA_CACHE_DIR, `clone-${process.pid}-${randomBytes(8).toString("hex")}.db`);
 	copyFileSync(template, clonePath);
 	const sqlite = new DatabaseSync(clonePath);
-	sqlite.exec(NO_FSYNC);
+	sqlite.exec(TEST_DURABILITY);
 	const issued: IssuedStatement[] = [];
 	pendingClones.add(clonePath);
 	return {
