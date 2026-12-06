@@ -138,17 +138,17 @@ group("trigger verification (#1046)", () => {
 		return { name, script_name: "proagentstore-api", class_name: wf.className };
 	};
 
-	it("reads the six workflows, their classes and the cron from the real wrangler.toml", () => {
+	it("reads the seven workflows, their classes and the cron from the real wrangler.toml", () => {
 		expect(config.name).toBe("proagentstore-api");
 		expect(config.crons).toEqual(["* * * * *"]);
-		expect(config.workflows.map((w) => w.name)).toEqual(["pags-job-apply", "pags-coding-session", "pags-pipeline-run", "pags-browser-task", "pags-agent-loop", "pags-runner-update"]);
+		expect(config.workflows.map((w) => w.name)).toEqual(["pags-job-apply", "pags-coding-session", "pags-pipeline-run", "pags-browser-task", "pags-web-extract", "pags-agent-loop", "pags-runner-update"]);
 		expect(config.workflows[0]).toEqual({ name: "pags-job-apply", className: "JobApplyWorkflow", scriptName: "proagentstore-api" });
 	});
 
 	it("passes only when every workflow is bound to this script and class and the crons match", async () => {
 		const r = await checkTriggers(config, { getWorkflow: live(), getSchedules: async () => ["* * * * *"] });
 		expect(r.ok).toBe(true);
-		expect(r.rows).toHaveLength(7);
+		expect(r.rows).toHaveLength(8);
 	});
 
 	it("catches a missing workflow, a workflow on another script, and a changed cron", async () => {

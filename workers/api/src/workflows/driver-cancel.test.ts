@@ -125,7 +125,9 @@ const CANCEL_PATHS: Record<string, CancelPath> = {
  *
  * Empty: all five drivers are now stoppable (#619 fixed the last one).
  */
-const NO_CANCEL_PATH: Record<string, string> = {};
+const NO_CANCEL_PATH: Record<string, string> = {
+	"web-extract.ts": "a read-only lookup (#1751) with no agent_loop_runs row, so stop_work cannot reach it; it is stopped through the runtime task's own cancel (the runner flags the task and the next snapshot reports it), and is bounded to 3 minutes and 20 steps regardless",
+};
 
 const files = readdirSync(DIR)
 	.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
@@ -171,7 +173,7 @@ describe("every durable driver can be stopped", () => {
 		// G2: the number in the passing output. Five of five today (#619) — and if that ratio silently
 		// became four of six, this line is where it would be visible.
 		const stoppable = Object.keys(CANCEL_PATHS).length;
-		expect(`${stoppable} of ${drivers.length} drivers are stoppable`).toBe(`5 of 5 drivers are stoppable`);
+		expect(`${stoppable} of ${drivers.length} drivers are stoppable`).toBe(`5 of 6 drivers are stoppable`);
 	});
 
 	it.each(Object.keys(CANCEL_PATHS))("%s CALLS the cancellation the registry credits it with", (file) => {

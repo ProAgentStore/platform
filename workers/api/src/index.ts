@@ -1,4 +1,5 @@
 import { sweepBrowserEvidence } from "./lib/browser-evidence.js";
+import { sweepExpiredWebExtractRuns } from "./lib/web-extract/store.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { HttpError } from "./lib/auth.js";
@@ -135,6 +136,8 @@ export { CodingSessionWorkflow } from "./workflows/coding-session.js";
 export { PipelineRunWorkflow } from "./workflows/pipeline-run.js";
 // Re-export the generic browser-task Workflow class for wrangler (#69/#71)
 export { BrowserTaskWorkflow } from "./workflows/browser-task.js";
+// Re-export the read-only web.extract Workflow class for wrangler (#1751)
+export { WebExtractWorkflow } from "./workflows/web-extract.js";
 // Re-export the durable agent-loop Workflow class for wrangler (#158)
 export { AgentLoopWorkflow } from "./workflows/agent-loop.js";
 export { RunnerUpdateWorkflow } from "./lib/runner-update-workflow.js";
@@ -475,6 +478,8 @@ export default {
 		ctx.waitUntil(failExpiredCodeWaits(env).catch((err) => logUnhandled(env, err, { path: "scheduled:agent-sign-in-code-wait", method: "CRON" })));
 		// Replay screenshots past their retention (#1063): the R2 object and its row, together.
 		ctx.waitUntil(sweepBrowserEvidence(env).catch((err) => logUnhandled(env, err, { path: "scheduled:browser-evidence", method: "CRON" })));
+		// #1751: web.extract results are kept only briefly (seven days), then deleted.
+		ctx.waitUntil(sweepExpiredWebExtractRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:web-extract-retention", method: "CRON" })));
 		ctx.waitUntil(sweepExpiredBrowserArtifacts(env).catch((err) => logUnhandled(env, err, { path: "scheduled:browser-artifacts", method: "CRON" })));
 		// The Runner owns the ten-minute reconciliation deadline.  Pull the terminal result here so
 		// expiry remains durable when the owner closes Console instead of polling its handoff.

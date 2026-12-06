@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { LocalRunner } from "./runner.js";
 import { instanceOf, readJson } from "./request-instance.js";
+import { WEB_EXTRACT_TASK_TYPE } from "./task-types.js";
 
 /** Only requests that can launch/use a browser apply a mode; health/log/status reads never recycle it. */
 export async function withBrowserRequest<T>(runner: LocalRunner, req: IncomingMessage, fn: () => Promise<T>): Promise<T> {
@@ -12,7 +13,7 @@ export async function withBrowserRequest<T>(runner: LocalRunner, req: IncomingMe
 	}
 	if (req.method === "POST" && path === "/tasks") {
 		const body = await readJson<{ type?: unknown }>(req);
-		newRun = ["browser.open", "browser.task", "job.apply_agent", "local_browser.research", "local_browser.apply"].includes(String(body.type));
+		newRun = ["browser.open", "browser.task", "job.apply_agent", "local_browser.research", "local_browser.apply", WEB_EXTRACT_TASK_TYPE].includes(String(body.type));
 	}
 	const approvingId = req.method === "POST" ? path.match(/^\/tasks\/([^/]+)\/approve$/)?.[1] : undefined;
 	const approvingBrowser = approvingId && runner.store.getTask(approvingId)?.type === "browser.open" ? approvingId : undefined;

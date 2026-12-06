@@ -1,0 +1,172 @@
+/**
+ * The `web.extract` loop (#1751): look at the page, ask the model for ONE read action, dispatch it,
+ * repeat — until it returns a result that satisfies the caller's schema, or a budget runs out.
+ *
+ * Pure of I/O: the workflow injects `decide`, `act` and `snapshot`, so every guarantee below is
+ * tested without a runner or a model. Those guarantees are the sandbox's, enforced here in code:
+ *
+ *  - an action reaches `act` only after `actionRefusal` passes it (read kinds, public http(s) URL,
+ *    links only);
+ *  - the page a navigation LANDED on is re-checked, so a redirect or a followed link cannot leave
+ *    the public web unnoticed — the run stops and nothing from that page is read;
+ *  - budgets (wall clock, steps, tokens) end the run with a named reason;
+ *  - the result is validated against the caller's schema and the size cap, and `sources` is cut to
+ *    the pages the run actually opened. There is no free-text fallback: a run that cannot produce a
+ *    valid result FAILS with a reason.
+ */
+import type { BrowserAction } from "../browser-action.js";
+import { checkPublicWebUrl } from "../ssrf.js";
+import { WEB_EXTRACT_LIMITS, type WebExtractError } from "./constants.js";
+import { resultProblem } from "./schema.js";
+import { actionRefusal, type WebExtractDecision } from "./sandbox.js";
+
+export interface WebExtractJob {
+	instruction: string;
+	formatRules: string;
+	schema: Record<string, unknown>;
+}
+
+export interface WebExtractPage {
+	url: string;
+	title: string;
+	snapshot: string;
+	challenge?: string | null;
+	cancelled?: boolean;
+}
+
+export interface WebExtractDeps {
+	decide(p: { job: WebExtractJob; log: string[]; page: WebExtractPage | null; feedback: string | null }): Promise<{ decision: WebExtractDecision; usage?: { input: number; output: number } }>;
+	act(action: BrowserAction): Promise<{ url: string; error?: string; cancelled?: boolean }>;
+	snapshot(): Promise<WebExtractPage>;
+	now(): number;
+	/** Called once per page the run lands on — the timeline's visited-URL record. */
+	onVisit(url: string): Promise<void>;
+}
+
+export interface WebExtractOutcome {
+	status: "completed" | "failed" | "cancelled";
+	result?: Record<string, unknown>;
+	sources: string[];
+	error?: WebExtractError;
+	/** A short human sentence for `error`. */
+	reason?: string;
+	steps: number;
+	visited: string[];
+}
+
+/** A URL as compared for provenance: no fragment, no trailing slash, lower-case host. */
+export function normalizeSourceUrl(raw: string): string | null {
+	try {
+		const u = new URL(raw);
+		if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+		u.hash = "";
+		return u.toString().replace(/\/$/, "");
+	} catch {
+		return null;
+	}
+}
+
+const byteLength = (s: string) => new TextEncoder().encode(s).length;
+
+export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, startedAt: number): Promise<WebExtractOutcome> {
+	const L = WEB_EXTRACT_LIMITS;
+	const visited = new Map<string, string>(); // normalized → as seen
+	const log: string[] = [];
+	let tokens = 0;
+	let answerRetries = 0;
+	let feedback: string | null = null;
+	let page: WebExtractPage | null = null;
+	let steps = 0;
+
+	const out = (o: Omit<WebExtractOutcome, "steps" | "visited" | "sources"> & { sources?: string[] }): WebExtractOutcome => ({ sources: [], ...o, steps, visited: [...visited.values()] });
+	const fail = (error: WebExtractError, reason: string) => out({ status: "failed", error, reason });
+	const noteVisit = async (url: string) => {
+		const key = normalizeSourceUrl(url);
+		if (key && !visited.has(key)) { visited.set(key, url); await deps.onVisit(url); }
+	};
+
+	while (steps < L.maxSteps) {
+		if (deps.now() - startedAt > L.wallClockMs) return fail("budget_time", "The time limit for this lookup was reached.");
+		if (tokens >= L.maxTokens) return fail("budget_spend", "The spend limit for this lookup was reached.");
+		steps++;
+
+		const { decision, usage } = await deps.decide({ job, log, page, feedback });
+		feedback = null;
+		tokens += (usage?.input ?? 0) + (usage?.output ?? 0);
+
+		if (decision.kind === "refused") {
+			log.push(`refused: ${decision.reason}`);
+			feedback = decision.reason;
+			continue;
+		}
+
+		if (decision.kind === "finish") {
+			if (decision.status === "blocked") return fail("blocked", decision.detail || "The lookup could not be completed.");
+			const problem = answerProblem(decision, job.schema, visited);
+			if (problem?.fatal) return fail(problem.fatal.error, problem.fatal.reason);
+			if (problem) {
+				if (answerRetries++ >= L.maxAnswerRetries) return fail(problem.error, problem.reason);
+				log.push(`answer rejected: ${problem.reason}`);
+				feedback = `Your answer was rejected: ${problem.reason}. Fix it and call finish again.`;
+				continue;
+			}
+			const opened = [...new Set(decision.sources.map(normalizeSourceUrl).filter((k): k is string => !!k && visited.has(k)))];
+			// Past the cap the answer is refused, not cut: a source list that silently lost entries is not the one the model gave.
+			if (opened.length > L.maxSources) { feedback = `List at most ${L.maxSources} sources.`; log.push("answer rejected: too many sources"); continue; }
+			const sources = opened.map((k) => visited.get(k) as string);
+			return out({ status: "completed", result: decision.result as Record<string, unknown>, sources });
+		}
+
+		const refusal = actionRefusal(decision.action, page?.snapshot);
+		if (refusal) {
+			log.push(`refused: ${decision.label} — ${refusal}`);
+			feedback = refusal;
+			continue;
+		}
+
+		const acted = await deps.act(decision.action);
+		if (acted.cancelled) return out({ status: "cancelled", error: "cancelled", reason: "The lookup was stopped." });
+		if (acted.error) {
+			log.push(`failed: ${decision.label} — ${acted.error}`);
+			feedback = "The last action failed; the run log says why.";
+		} else {
+			log.push(decision.label);
+		}
+		// Where the browser actually IS now, not where it was asked to go: a redirect or a followed
+		// link may have left the public web. Stop before reading anything from there.
+		if (acted.url && acted.url !== "about:blank") {
+			const landed = checkPublicWebUrl(acted.url);
+			if (!landed.ok) return fail("blocked", `The browser reached an address that is not allowed (${landed.reason}).`);
+			await noteVisit(acted.url);
+		}
+		page = await deps.snapshot();
+		if (page.cancelled) return out({ status: "cancelled", error: "cancelled", reason: "The lookup was stopped." });
+		if (page.url && page.url !== "about:blank") {
+			const landed = checkPublicWebUrl(page.url);
+			if (!landed.ok) return fail("blocked", `The browser reached an address that is not allowed (${landed.reason}).`);
+			await noteVisit(page.url);
+		}
+	}
+	return fail("budget_steps", "The step limit for this lookup was reached.");
+}
+
+type AnswerProblem = { error: WebExtractError; reason: string; fatal?: { error: WebExtractError; reason: string } };
+
+/** Why a `finish(done)` answer is not acceptable, or null. A result that is too big is final, not retried. */
+function answerProblem(decision: Extract<WebExtractDecision, { kind: "finish" }>, schema: Record<string, unknown>, visited: Map<string, string>): AnswerProblem | null {
+	const result = decision.result;
+	if (typeof result !== "object" || result === null || Array.isArray(result)) {
+		return { error: "no_result", reason: "finish(done) needs `result` to be an object" };
+	}
+	const size = byteLength(JSON.stringify(result));
+	if (size > WEB_EXTRACT_LIMITS.resultBytes) {
+		const reason = `the result is ${size} bytes; the limit is ${WEB_EXTRACT_LIMITS.resultBytes}`;
+		return { error: "result_too_large", reason, fatal: { error: "result_too_large", reason } };
+	}
+	const problem = resultProblem(schema, result);
+	if (problem) return { error: "schema_mismatch", reason: problem };
+	if (!decision.sources.some((s) => { const k = normalizeSourceUrl(s); return !!k && visited.has(k); })) {
+		return { error: "no_source", reason: "`sources` must list at least one page you actually opened" };
+	}
+	return null;
+}

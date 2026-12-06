@@ -5,6 +5,8 @@ import type { BrowserWebsiteAccess, WebsiteAccessBlock } from "./browser-website
 export interface McpCallPolicy {
 	guard?: CommitGuardSpec;
 	toolAccess?: "guarded" | "full";
+	/** #1751: the run is a read-only `web.extract` lookup: reading tools and links only (`web-extract-sandbox.ts`). */
+	webExtract?: boolean;
 	/** Revalidates run-owned artifact identities at each native upload dispatch. */
 	approvedUploadPaths?: () => string[];
 	isCancelled?: () => boolean;

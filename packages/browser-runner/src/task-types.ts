@@ -13,7 +13,12 @@
  * Resume would complete and END the takeover mid-sign-in — reintroducing the exact bug the browse
  * case was fixed for.
  */
+/** #1751: the read-only lookup task. The one string the runner and its sandbox (`web-extract-sandbox.ts`) share. */
+export const WEB_EXTRACT_TASK_TYPE = "web.extract";
+
 export const WORKFLOW_DRIVEN_TASKS: ReadonlySet<string> = new Set([
+	// #1751: a read-only lookup steered by the cloud's WebExtractWorkflow. Sandboxed in this process too.
+	WEB_EXTRACT_TASK_TYPE,
 	"job.apply_agent",
 	"browser.task",
 	"browser.handoff",

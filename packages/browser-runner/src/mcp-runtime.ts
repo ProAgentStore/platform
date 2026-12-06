@@ -16,6 +16,7 @@ import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { BrowserContext, FileChooser, Page } from "playwright";
 import { type BrowserCallOutcome, type BrowserCallsPage, type BrowserCallSubject, BrowserCallRecorder } from "./browser-call-recorder.js";
 import { domainAdmissionUrl, guardedToolRefusal, navigationRefusal, type McpCallPolicy } from "./mcp-call-policy.js";
+import { webExtractToolRefusal } from "./web-extract-sandbox.js";
 import { UploadVerifier, type PreparedUpload, type UploadSelectionReceipt } from "./upload-verification.js";
 import { websiteAccessBlock, type WebsiteAccessBlock } from "./browser-website-access.js";
 import { BrowserToolRecovery, browserMachineEvidence, diagnosticMessage, type BrowserRecoveryStatus, type BrowserToolDiagnostic } from "./browser-tool-recovery.js";
@@ -351,6 +352,7 @@ export class McpRuntime {
 			if (!page || page.isClosed()) refusal = "BLOCKED by the runner — the run's active page is no longer available.";
 			else await this.selectPage(page);
 		}
+		if (!refusal && this.policy.webExtract) refusal = await webExtractToolRefusal(name, args, (probeArgs) => this.probe(probeArgs), opts.internal ?? false);
 		if (!refusal) refusal = await guardedToolRefusal(name, args, this.policy.guard, (probeArgs) => this.probe(probeArgs), opts.internal ?? false, this.toolAccess === "full" && this.policy.toolAccess === "full");
 		const fields = name === "browser_fill_form" && Array.isArray(args.fields) ? args.fields as Record<string, unknown>[] : [];
 		const secretEntry = (name === "browser_type" && typeof args.text === "string" && !!this.secrets[args.text]) || fields.some((field) => typeof field.value === "string" && !!this.secrets[field.value]);

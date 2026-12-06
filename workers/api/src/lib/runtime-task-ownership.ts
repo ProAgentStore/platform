@@ -62,6 +62,7 @@ export const RUNTIME_TASK_OWNERS: Readonly<Record<string, RuntimeTaskOwner>> = {
 	// --- runner task list, preserved across a runner restart by WORKFLOW_DRIVEN_TASKS ---
 	"job.apply_agent": "runner-durable", // JobApplyWorkflow
 	"browser.task": "runner-durable", // BrowserTaskWorkflow
+	"web.extract": "runner-durable", // WebExtractWorkflow (#1751): the read-only lookup; its answer is the `web_extract_runs` row
 	"browser.handoff": "runner-durable", // synthetic takeover task the runner mints for a caller with none
 	// The cloud-side card for an engine sign-in takeover. It SHADOWS a `browser.handoff`: routes/
 	// coding.ts writes this card and then hands the SAME task id to the runner's /browser/handoff,

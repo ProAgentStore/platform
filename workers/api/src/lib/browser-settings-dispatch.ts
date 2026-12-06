@@ -3,9 +3,11 @@ import { websiteAccessRunnerProblem, type BrowserWebsiteAccess, type BrowserWebs
 import { screenshotBlurRunnerProblem, taskScreenshotSettings } from "./browser-screenshots.js";
 import type { Env } from "../types.js";
 import { compareVersions } from "./machine-capability-compat.js";
-import { readBrowserSettings } from "./browser-settings.js";
+import { BROWSER_SETTINGS_MIN_CLI, readBrowserSettings } from "./browser-settings.js";
 import type { BrowserMode } from "./browser-mode.js";
 import type { BrowserEngine, BrowserProfilePolicy } from "./browser-settings.js";
+import { WEB_EXTRACT_TASK_TYPE } from "./web-extract/constants.js";
+import { isWebExtractRun } from "./web-extract/store.js";
 
 export interface BrowserDispatchSettings { browserMode?: BrowserMode; browserEngine?: BrowserEngine; browserProfilePolicy?: BrowserProfilePolicy; browserWebsiteAccess?: BrowserWebsiteAccessWire }
 
@@ -14,7 +16,19 @@ export function browserModePath(path: string, body?: unknown): boolean {
 	const route = path.split("?")[0] ?? path;
 	const type = body && typeof body === "object" ? (body as { type?: unknown }).type : undefined;
 	return /^\/tasks\/[^/]+\/(?:approve|website-access-resume)$/.test(route) || /^\/(?:browser|local-browser|local-apply|takeover)(?:\/|$)/.test(route)
-		|| (route === "/tasks" && ["browser.open", "browser.task", "job.apply_agent", "local_browser.research", "local_browser.apply"].includes(String(type)));
+		|| (route === "/tasks" && ["browser.open", "browser.task", "job.apply_agent", "local_browser.research", "local_browser.apply", WEB_EXTRACT_TASK_TYPE].includes(String(type)));
+}
+
+/**
+ * Is this dispatch part of a `web.extract` run (#1751)? Decided from the cloud's own records: the
+ * task type on creation, the owner-scoped run row afterwards. Never from anything the model sent.
+ */
+async function isWebExtractDispatch(env: Env, instanceId: string, uid: string, path: string, body?: unknown): Promise<boolean> {
+	const route = path.split("?")[0] ?? path;
+	const fields = body && typeof body === "object" ? body as { type?: unknown; taskId?: unknown } : {};
+	if (route === "/tasks") return fields.type === WEB_EXTRACT_TASK_TYPE;
+	if (/^\/browser\//.test(route) && typeof fields.taskId === "string" && fields.taskId) return isWebExtractRun(env, instanceId, uid, fields.taskId);
+	return false;
 }
 
 /** Starts need support; observing, completing, or resuming an existing run must remain possible. */
@@ -49,7 +63,12 @@ export async function browserSettingsForDispatch(env: Env, instanceId: string, u
 		if (problem) throw new Error(problem);
 	}
 	const settings = await readBrowserSettings(env, instanceId, uid);
-	const { mode, engine, profile, websiteAccess } = settings.effective;
+	// A web.extract run ALWAYS gets a fresh throwaway profile, whatever the instance is set to: never the
+	// seeded copy of the owner's Chrome, never a persistent one (#1751). Decided by the cloud, per dispatch.
+	const sandboxed = await isWebExtractDispatch(env, instanceId, uid, path, body);
+	const { mode, engine, websiteAccess } = settings.effective;
+	const profile = sandboxed ? "ephemeral" as const : settings.effective.profile;
+	const requiredCli = sandboxed && compareVersions(settings.requiredCli, BROWSER_SETTINGS_MIN_CLI) < 0 ? BROWSER_SETTINGS_MIN_CLI : settings.requiredCli;
 	const websiteWire = await withWebsiteDecisions(env, uid, instanceId, websiteAccess);
 	const wire: BrowserDispatchSettings = { ...(mode ? { browserMode: mode } : {}), ...(engine ? { browserEngine: engine } : {}), ...(profile ? { browserProfilePolicy: profile } : {}), ...(websiteWire ? { browserWebsiteAccess: websiteWire } : {}) };
 	// Explicit website policy must bind existing tasks too; an old runner would ignore it.
@@ -63,8 +82,8 @@ export async function browserSettingsForDispatch(env: Env, instanceId: string, u
 	if (approvalTask && approvalTask.type !== "browser.open") return wire;
 
 	const version = registeredVersion === undefined ? await browserRunnerVersion(env, instanceId, uid, node) : registeredVersion;
-	if (!version || !/^v?\d+\.\d+\.\d+(?:[-+].*)?$/.test(version.trim()) || compareVersions(version.trim(), settings.requiredCli) < 0) {
-		throw new Error(`Browser ${engine || profile ? "settings" : `mode ${mode}`} requires CLI ${settings.requiredCli} or newer on ${node || "this instance's runner"}; registered version is ${version || "unknown"}. Update the runner before starting a browser session, or clear the explicit browser settings to use its launch default.`);
+	if (!version || !/^v?\d+\.\d+\.\d+(?:[-+].*)?$/.test(version.trim()) || compareVersions(version.trim(), requiredCli) < 0) {
+		throw new Error(`Browser ${engine || profile ? "settings" : `mode ${mode}`} requires CLI ${requiredCli} or newer on ${node || "this instance's runner"}; registered version is ${version || "unknown"}. Update the runner before starting a browser session, or clear the explicit browser settings to use its launch default.`);
 	}
 	return wire;
 }

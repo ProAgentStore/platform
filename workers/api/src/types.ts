@@ -41,6 +41,8 @@ export interface Env {
 	PIPELINE_RUN: Workflow;
 	/** Generic browser brain (#69/#71): drives the runner toward an objective on any site. */
 	BROWSER_TASK: Workflow;
+	/** Locked-down read-only lookup brain (#1751): the `web.extract` task. */
+	WEB_EXTRACT: Workflow;
 	/** Durable, agent-generic autonomous loop (#158). */
 	AGENT_LOOP: Workflow;
 	RUNNER_UPDATE: Workflow;

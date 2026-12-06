@@ -29,7 +29,8 @@ import { LOCAL_APPLY_TASK_TYPE } from "./local-apply/contract.js";
 import { BrowserSessions } from "./browser-sessions.js";
 import { ResumeFiles } from "./resume-files.js";
 import { createLocalApplyTakeoverAdapter, isLocalApplyTakeover } from "./local-apply/takeover-adapter.js";
-import { WORKFLOW_DRIVEN_TASKS } from "./task-types.js";
+import { WEB_EXTRACT_TASK_TYPE, WORKFLOW_DRIVEN_TASKS } from "./task-types.js";
+import { WEB_EXTRACT_ALLOWED_ACTIONS, publicWebUrlProblem, setWebExtractGuard } from "./web-extract-sandbox.js";
 import { SITE_BUILDER_TASK_TYPE, SiteBuilderRuntime } from "./site-builder/runtime.js";
 import { WorkPower } from "./work-power.js";
 import { actionsRunnerBusy } from "./coding/actions-runner.js";
@@ -168,7 +169,7 @@ export class LocalRunner {
 			runtimePlane: "pags",
 			runnerRole: "tool-executor",
 			capabilities: [...CAPABILITIES, ...CodingRuntime.capabilities()],
-			taskTypes: ["echo", "browser.open", "job.apply_agent", "site_builder_runtime", LOCAL_BROWSER_TASK_TYPE, LOCAL_ARTIFACT_TASK_TYPE, LOCAL_APPLY_TASK_TYPE, ...CodingRuntime.taskTypes()],
+			taskTypes: ["echo", "browser.open", "job.apply_agent", WEB_EXTRACT_TASK_TYPE, "site_builder_runtime", LOCAL_BROWSER_TASK_TYPE, LOCAL_ARTIFACT_TASK_TYPE, LOCAL_APPLY_TASK_TYPE, ...CodingRuntime.taskTypes()],
 			approvalRequiredFor: [...APPROVAL_REQUIRED_TASKS],
 		};
 	}
@@ -178,6 +179,8 @@ export class LocalRunner {
 		normalized.input = { ...normalized.input };
 		delete normalized.input._pagsWebsitePolicy;
 		validateTaskInput(normalized.type, normalized.input);
+		// #1751: a read-only lookup never runs in anything but a fresh throwaway profile.
+		if (normalized.type === WEB_EXTRACT_TASK_TYPE) this.requireWebExtractProfile();
 		if (["browser.open", "browser.task", "job.apply_agent", "browser.handoff"].includes(normalized.type)) {
 			normalized.input = { ...normalized.input, blurFormFields: normalized.input.blurFormFields !== false };
 		}
@@ -207,8 +210,8 @@ export class LocalRunner {
 			};
 			this.store.putTask(task);
 			this.bindWebsitePolicy(task.id, websitePolicy);
-			if (["browser.task", "job.apply_agent", "browser.handoff"].includes(normalized.type)) this.browsers.current.taskIds.add(task.id);
-			const startedMsg = normalized.type === "browser.task" ? "Browser task started (agent-driven)" : normalized.type === SITE_BUILDER_TASK_TYPE ? "Website Builder draft registered (workflow-driven); starting the local author" : "Job application started (agent-driven)";
+			if (["browser.task", "job.apply_agent", "browser.handoff", WEB_EXTRACT_TASK_TYPE].includes(normalized.type)) this.browsers.current.taskIds.add(task.id);
+			const startedMsg = normalized.type === WEB_EXTRACT_TASK_TYPE ? "Web lookup started (read-only, fresh browser profile)" : normalized.type === "browser.task" ? "Browser task started (agent-driven)" : normalized.type === SITE_BUILDER_TASK_TYPE ? "Website Builder draft registered (workflow-driven); starting the local author" : "Job application started (agent-driven)";
 			this.addTaskEvent(task, "task.created", startedMsg, { status: "running", url: normalized.input.url });
 			// The one workflow-driven type the runner DOES start work for (#841): its local author CLI.
 			if (normalized.type === SITE_BUILDER_TASK_TYPE) {
@@ -930,12 +933,13 @@ export class LocalRunner {
 		this.browsers.assertTaskAccess(taskId);
 		const websitePolicy = this.bindWebsitePolicy(taskId, incomingWebsitePolicy);
 		const page = await this.getActivePage();
+		const webExtract = await this.armWebExtract(taskId, page);
 		await page.waitForLoadState("domcontentloaded", { timeout: 5_000 }).catch(() => undefined);
 		const mcp = await this.getMcp();
 		// #1409: the legacy workflows (and the chat connector, which has no taskId of its own yet —
 		// #1424) share this one mcp across tasks; the subject follows whichever task is live now.
 		mcp.setSubject(taskId ? { kind: "runtime_task", id: taskId } : null);
-		mcp.setCallPolicy({ guard: taskCommitGuard(taskId ? this.store.getTask(taskId)?.input : undefined, undefined, taskId ? this.taskGuards.get(taskId) : undefined), websiteAccess: () => websitePolicy, isCancelled: () => !!taskId && this.store.getTask(taskId)?.status === "cancelled" });
+		mcp.setCallPolicy({ guard: taskCommitGuard(taskId ? this.store.getTask(taskId)?.input : undefined, undefined, taskId ? this.taskGuards.get(taskId) : undefined), webExtract, websiteAccess: () => websitePolicy, isCancelled: () => !!taskId && this.store.getTask(taskId)?.status === "cancelled" });
 		await mcp.selectPage(page);
 		const res = await mcp.callTool("browser_snapshot");
 		if (res.websiteAccess) return { url: res.websiteAccess.url, title: "", snapshot: "", challenge: null, truncated: false, websiteAccess: res.websiteAccess, commitGuard: { supported: true, dispatchSafe: true } };
@@ -1005,6 +1009,28 @@ export class LocalRunner {
 		this.browsers.assertTaskAccess(taskId);
 	}
 
+	/** Is this the read-only lookup task? Decided from the runner's own record of the task, never the request. */
+	private isWebExtract(taskId?: string): boolean {
+		return !!taskId && this.store.getTask(taskId)?.type === WEB_EXTRACT_TASK_TYPE;
+	}
+
+	private webExtractGuardInstalled = false;
+
+	/** The profile rule, checked where the task is created AND where it acts: ephemeral, or nothing runs. */
+	private requireWebExtractProfile(): void {
+		if (this.browsers.current.profilePolicy !== "ephemeral") throw new RunnerInputError("BLOCKED by the runner — a web.extract lookup needs a fresh throwaway browser profile, and this request did not set one. Update the CLI and try again.");
+	}
+
+	/** Arm (or disarm) the network and download guard for the task about to use the live page. */
+	private async armWebExtract(taskId: string | undefined, page: Page): Promise<boolean> {
+		const on = this.isWebExtract(taskId);
+		if (on) this.requireWebExtractProfile();
+		else if (!this.webExtractGuardInstalled) return false; // an ordinary run never touches a context it was not asked to guard
+		this.webExtractGuardInstalled = true;
+		await setWebExtractGuard(page.context(), on);
+		return on;
+	}
+
 	/**
 	 * Perform one brain-issued action via the standard `@playwright/mcp` tools
 	 * (browser_click / browser_type / browser_select_option / …), targeting the
@@ -1013,16 +1039,24 @@ export class LocalRunner {
 	 */
 	async browserAct(action: BrowserAction, resumePath?: string, guard?: CommitGuardSpec, taskId?: string, incomingWebsitePolicy?: BrowserWebsiteAccess): Promise<{ websiteAccess?: WebsiteAccessBlock; ok: boolean; url: string; title: string; challenge: string | null; feedback?: string; screenshot?: string; commitGuard: { supported: true; dispatchSafe: true; mode?: string }; completedOutcome: true }> {
 		this.assertTaskMayAct(taskId);
+		// #1751: the read-only lookup's rules are checked BEFORE any browser is touched.
+		if (this.isWebExtract(taskId)) {
+			this.requireWebExtractProfile();
+			if (!WEB_EXTRACT_ALLOWED_ACTIONS.has(action.action)) throw new RunnerInputError("BLOCKED by the runner — a read-only lookup cannot take this action.");
+			const refused = action.action === "navigate" ? publicWebUrlProblem(action.url ?? "") : null;
+			if (refused) throw new RunnerInputError(refused);
+		}
 		const websitePolicy = this.bindWebsitePolicy(taskId, incomingWebsitePolicy);
 		guard = taskCommitGuard(taskId ? this.store.getTask(taskId)?.input : undefined, guard, taskId ? this.taskGuards.get(taskId) : undefined);
 		if (taskId && guard) this.taskGuards.set(taskId, guard);
 		const policy = this.screenshotPolicy(taskId, action);
 		const page = await this.getActivePage();
+		const webExtract = await this.armWebExtract(taskId, page);
 		// #1409: the legacy workflows (and the chat connector, which has no taskId of its own yet —
 		// #1424) share this one mcp across tasks; the subject follows whichever task is live now.
 		const mcp = await this.getMcp();
 		mcp.setSubject(taskId ? { kind: "runtime_task", id: taskId } : null);
-		mcp.setCallPolicy({ guard, websiteAccess: () => websitePolicy, isCancelled: () => !!taskId && this.store.getTask(taskId)?.status === "cancelled" });
+		mcp.setCallPolicy({ guard, webExtract, websiteAccess: () => websitePolicy, isCancelled: () => !!taskId && this.store.getTask(taskId)?.status === "cancelled" });
 		await mcp.selectPage(page);
 		await this.prepareResumeFile(page, resumePath, taskId, guard?.mode !== "read_only");
 		this.assertTaskMayAct(taskId);

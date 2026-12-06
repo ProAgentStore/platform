@@ -274,6 +274,10 @@ const UNPOOLED: Array<{ file: string; why: string }> = [
 		why: "a pipeline is a definition-bounded step list, not an open-ended loop, and #382 decided deliberately that the run opens a pool only when the DEFINITION names a tool that can open a delegation tree (`pipelineOpensDelegations`) — opening one for every 5-minute sweep would leave three D1 ops and a permanent unused row behind to bound a delegation that will never happen",
 	},
 	{
+		file: "workflows/web-extract.ts",
+		why: "a read-only lookup (#1751) that carries its OWN hard spend cap per run — 300,000 model tokens, 20 steps, 3 minutes (WEB_EXTRACT_LIMITS, enforced in lib/web-extract/loop.ts) — with one run at a time per instance, so its worst case is bounded and small. It opens no agent_loop_runs pool; drawing on the owner's account-wide pool as well is a follow-up, not something this guard should hide.",
+	},
+	{
 		file: "workflows/browser-task.ts",
 		why: "a REAL gap, recorded rather than hidden — surfaced by this guard the first time it was written (#516). BROWSER_TASK runs the SAME `runApplyLoop` engine as the apply path, 12 rounds × 60 steps of BYOK Claude, started from `routes/instances-browse.ts` with no pool. The fix is the apply one applied to a second binding and a second params type; it is its own change and its own issue, and naming it here is what stops it being rediscovered as a surprise",
 	},
@@ -282,7 +286,7 @@ const UNPOOLED: Array<{ file: string; why: string }> = [
 describe("a workflow that can spend the user's tokens draws on a pool (#516)", () => {
 	it("the walk found the workflows and the model callers at all — it is not vacuous", () => {
 		expect(ALL_TS.length, "the source walk found almost nothing — this guard has stopped measuring").toBeGreaterThan(100);
-		// 5 workflow classes today. The denominator is asserted (ADR 0002 G1) because a walk that
+		// 6 workflow classes today. The denominator is asserted (ADR 0002 G1) because a walk that
 		// found nothing would pass exactly as loudly as one that found everything. `coding-watch.ts`
 		// is deliberately absent: it is watch MODE, a plain function `coding-session.ts` calls, not a
 		// class with a binding — which is why the `watch` exemption lives on the call site above,
@@ -293,6 +297,7 @@ describe("a workflow that can spend the user's tokens draws on a pool (#516)", (
 			"workflows/coding-session/index.ts",
 			"workflows/job-apply.ts",
 			"workflows/pipeline-run.ts",
+			"workflows/web-extract.ts",
 		]);
 		expect(MODEL_CALLERS.size, "no file calls runUserWorkersAi — the choke point was renamed").toBeGreaterThan(5);
 		expect([...RESERVE_CALLERS].map(rel).sort(), "callers of reserve()").toEqual([
@@ -330,6 +335,7 @@ describe("a workflow that can spend the user's tokens draws on a pool (#516)", (
 			"workflows/coding-session/index.ts",
 			"workflows/job-apply.ts",
 			"workflows/pipeline-run.ts",
+			"workflows/web-extract.ts",
 		]);
 	});
 

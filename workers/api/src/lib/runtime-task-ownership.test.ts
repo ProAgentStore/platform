@@ -138,7 +138,7 @@ describe("the cloud sweep expires exactly what the runner's own restart expires"
 	// durable site builder as a fourth preserved task, and #944 local browser research a fifth.
 	it("never expires a task the runner preserves", () => {
 		const swept = [...WORKFLOW_DRIVEN_TASKS].filter((type) => isOrphanedByRunnerReconnect(type));
-		expect(WORKFLOW_DRIVEN_TASKS.size).toBe(5);
+		expect(WORKFLOW_DRIVEN_TASKS.size).toBe(6);
 		expect(swept).toEqual([]);
 	});
 });

@@ -68,6 +68,9 @@ import {
 } from "./instances-runtime.js";
 import type { Env } from "../types.js";
 import { logDirectResponse } from "../lib/on-error.js";
+import { WEB_EXTRACT_TASK_TYPE } from "../lib/web-extract/constants.js";
+import { startWebExtract } from "../lib/web-extract/start.js";
+import { getWebExtractRun } from "../lib/web-extract/store.js";
 
 /**
  * The work board and everything that puts a card on it (#305) — runner tasks, board layout,
@@ -314,10 +317,13 @@ export function registerTaskRoutes(router: Hono<{ Bindings: Env }>): void {
 		const session = await requireUser(c);
 		const instanceId = c.req.param("instanceId");
 		await requireOwnedInstance(c.env, instanceId, session.uid);
+		const raw: unknown = await c.req.json().catch(() => undefined);
+		// #1751: `web.extract` is its own sandboxed path (no approval, by design); it never reaches the generic code below.
+		if (isRecord(raw) && typeof raw.type === "string" && raw.type.trim() === WEB_EXTRACT_TASK_TYPE) return c.json(await startWebExtract(c.env, instanceId, session.uid, raw.input), 202);
 		// Route to the machine that's actually live (not the stale default row), so creating a
 		// board task on a multi-machine account reaches the connected runner.
 		const runtime = await requireLiveRuntime(c.env, instanceId, session.uid);
-		const body = await withTaskScreenshotSettings(c.env, instanceId, session.uid, normalizeRunnerTaskBody(await c.req.json()));
+		const body = await withTaskScreenshotSettings(c.env, instanceId, session.uid, normalizeRunnerTaskBody(raw));
 		const res = await callRuntime(c.env, runtime, "/tasks", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -689,6 +695,8 @@ export function registerTaskRoutes(router: Hono<{ Bindings: Env }>): void {
 		const instanceId = c.req.param("instanceId");
 		await requireOwnedInstance(c.env, instanceId, session.uid);
 		const taskId = c.req.param("taskId");
+		const webExtract = await getWebExtractRun(c.env, instanceId, session.uid, taskId); // #1751: answered from its own record
+		if (webExtract) return c.json(webExtract, 200);
 		try {
 			// The LIVE node, not the default row (#218): on a multi-machine account the default can
 			// name a machine that has gone away, so the read hits a dead relay and the user is shown

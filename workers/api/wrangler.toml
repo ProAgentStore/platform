@@ -150,6 +150,12 @@ name = "pags-browser-task"
 binding = "BROWSER_TASK"
 class_name = "BrowserTaskWorkflow"
 
+# Locked-down, read-only lookup brain (#1751): the `web.extract` task, run without a per-run approval.
+[[workflows]]
+name = "pags-web-extract"
+binding = "WEB_EXTRACT"
+class_name = "WebExtractWorkflow"
+
 [[workflows]]
 name = "pags-agent-loop"
 binding = "AGENT_LOOP"

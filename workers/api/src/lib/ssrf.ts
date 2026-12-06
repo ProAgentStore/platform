@@ -28,13 +28,28 @@ function isPrivateV4(octets: number[]): boolean {
 
 /** Validate that `raw` is an https URL pointing at a public host. */
 export function checkPublicHttpsUrl(raw: string): UrlCheck {
+	return checkPublicUrl(raw, false);
+}
+
+/**
+ * The same guard for a BROWSER navigation (`web.extract`, #1751): http and https, public hosts only.
+ * A page a browser opens is plain http as often as not, so the https-only rule of the server-side
+ * fetchers does not fit; every host rule below still applies unchanged.
+ */
+export function checkPublicWebUrl(raw: string): UrlCheck {
+	return checkPublicUrl(raw, true);
+}
+
+function checkPublicUrl(raw: string, allowHttp: boolean): UrlCheck {
 	let parsed: URL;
 	try {
 		parsed = new URL(raw);
 	} catch {
 		return { ok: false, reason: "Invalid URL" };
 	}
-	if (parsed.protocol !== "https:") return { ok: false, reason: "Only https URLs allowed" };
+	if (allowHttp ? parsed.protocol !== "https:" && parsed.protocol !== "http:" : parsed.protocol !== "https:") {
+		return { ok: false, reason: allowHttp ? "Only http and https URLs allowed" : "Only https URLs allowed" };
+	}
 
 	let host = parsed.hostname.toLowerCase();
 	const isV6Literal = host.startsWith("[") && host.endsWith("]");

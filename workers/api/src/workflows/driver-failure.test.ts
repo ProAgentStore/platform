@@ -103,6 +103,10 @@ const CONSUMERS: Record<string, Consumer> = {
 		reads: "isTransientInfraError",
 		bound: "UNBOUNDED — pipeline_runs has no interruptions column; bounding it is a migration",
 	},
+	"web-extract.ts": {
+		reads: "isTransientInfraError",
+		bound: "UNBOUNDED — no agent_loop_runs row; replay is limited by the run's own 3-minute wall clock and 20-step cap (#1751)",
+	},
 };
 
 /** The shared, durably bounded decision — and the one wrapper (#855) that reaches it for the Pilot. */

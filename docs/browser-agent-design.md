@@ -258,3 +258,46 @@ remains subject to #1571; installing this prospective fix cannot authorize repla
 ### PDF text fidelity and font coverage (#1572)
 
 CLI 0.4.229 checks the generated PDF’s searchable text against its visible document blocks before staging. Missing characters, sequence loss, empty coverage or an unreadable PDF refuse preparation; there is no text-file fallback. The check retains the existing Stop and configured deadline. System fonts must cover the approved characters; the renderer downloads no fonts. Text extraction is not visual proof of glyph shape or layout, so rendered-page review remains necessary. CLI 0.4.228 remains the minimum real-PDF capability, while 0.4.229 adds this fidelity check.
+
+## Read-only lookups: `web.extract` (#1751)
+
+`web.extract` is a runtime task an outside app may run on an owner's agent **without a per-run approval**, because it
+cannot change anything. It is the only such task, and the approval exemption holds only because the sandbox below is
+enforced in code, in two places, rather than asked for in a prompt.
+
+**Contract.** `POST /v1/instances/{id}/tasks` with `type: "web.extract"` and
+`input: { instruction (<= 4 KB), formatRules (<= 8 KB), schema (<= 8 KB JSON Schema) }`. The answer is
+`GET /v1/instances/{id}/tasks/{taskId}`: `{ status, result?, sources, error?, reason?, visited }`, `result` at most
+64 KB. Over-size input is refused, never cut. The schema may use only the keywords the validator enforces (`type`,
+`enum`, `const`, `properties`, `required`, `additionalProperties`, `items`, string/number/array bounds); anything else
+(`$ref`, `oneOf`, ...) is refused up front rather than silently skipped. The task type is the constant
+`WEB_EXTRACT_TASK_TYPE` in `workers/api/src/lib/web-extract/constants.ts`; the scoped OAuth grants (#1752) import it.
+
+**Sandbox.** The model is offered `search`, `navigate`, `follow_link`, `scroll` and `finish`. A tool name outside that
+list never becomes an action, and every action passes `actionRefusal` before it is dispatched: read actions only, an
+http(s) URL on a public host (`checkPublicWebUrl`, the same guard as the server-side fetchers, with http allowed), and
+a click only on an element the page's own snapshot calls a link. The runner repeats the rule at its tool boundary
+(`packages/browser-runner/src/web-extract-sandbox.ts`): only reading browser tools, links only, every request the
+page makes checked against private, loopback, link-local and metadata addresses (literal, and by DNS resolution),
+downloads cancelled. Nothing in the task's modules imports a tool, connector, MCP, memory, knowledge, credential or
+email path (`web-extract/sandbox.test.ts` pins this), and a test fails if a non-read action becomes reachable.
+
+**Profile.** Every dispatch of a `web.extract` run is sent with profile policy `ephemeral`, whatever the instance is
+set to, so it gets a new empty profile that is deleted afterwards. It is never the seeded copy of the owner's Chrome and
+never the `signed_in_profile` consent. The runner refuses to create or act for the task on any other policy, and the
+API refuses a runner that does not list the task type (`runner_outdated`).
+
+**Text we did not author** is fenced (ADR 0006): the page, the run log, and the caller's `instruction`, `formatRules`
+and `schema`. The system prompt contains no caller text.
+
+**Budgets** (frozen in `WEB_EXTRACT_LIMITS`): 3 minutes, 20 steps, 300,000 model tokens, one run at a time per
+instance. A schema-invalid answer is sent back twice, then the run fails (`schema_mismatch`); there is no free-text
+fallback. `sources` is cut to pages the run actually opened, and at least one is required.
+
+**Where it runs.** The owner's local runner. With none attached the request fails at once with `503 runner_offline`;
+nothing is queued. Each page opened is recorded on the instance timeline (`web_extract.visit` events, trace id = the
+task id). Results live in `web_extract_runs` and are deleted after seven days.
+
+**Known limits.** The network guard filters requests by hostname and resolved address at the moment of the request, so a
+DNS rebinding race is not closed; WebSocket connections are not intercepted by Playwright's request routing; the model
+is given page text snapshots, not screenshots.
