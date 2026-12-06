@@ -89,6 +89,9 @@ describe("BUDGET_OPENING_TOOLS", () => {
 			// same commitment as pressing Loop, through a narrower door. A root, so depth 0 (#502).
 			// Moved out of `routes/coding.ts` with the #775 split; `/run` is a drive route.
 			"routes/coding-drive.ts",
+			// A `web.extract` run (#1754) — an outside app's lookup is a root with its own pool,
+			// unattended, so it draws on the account ceiling like an application does.
+			"lib/web-extract/start.ts",
 			// `startJobApply` — every application is a root and every application is unattended,
 			// so unlike the Pilot there is no human-is-watching path to leave unpooled (#516).
 			"routes/instances-apply.ts",

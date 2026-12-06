@@ -35,7 +35,10 @@ export interface WebExtractPage {
 }
 
 export interface WebExtractDeps {
-	decide(p: { job: WebExtractJob; log: string[]; page: WebExtractPage | null; feedback: string | null }): Promise<{ decision: WebExtractDecision; usage?: { input: number; output: number } }>;
+	/** `budgetRefusal` is the account spend pool saying no (#1754): the run ends, and `decision` is not read. */
+	decide(p: { job: WebExtractJob; log: string[]; page: WebExtractPage | null; feedback: string | null }): Promise<{ decision: WebExtractDecision; usage?: { input: number; output: number }; budgetRefusal?: string }>;
+	/** Has the owner stopped this run (`stop_work`, pausing the instance)? Asked before every model call (#1754). */
+	stopRequested(): Promise<boolean>;
 	act(action: BrowserAction): Promise<{ url: string; error?: string; cancelled?: boolean }>;
 	snapshot(): Promise<WebExtractPage>;
 	now(): number;
@@ -88,9 +91,11 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 	while (steps < L.maxSteps) {
 		if (deps.now() - startedAt > L.wallClockMs) return fail("budget_time", "The time limit for this lookup was reached.");
 		if (tokens >= L.maxTokens) return fail("budget_spend", "The spend limit for this lookup was reached.");
+		if (await deps.stopRequested()) return out({ status: "cancelled", error: "cancelled", reason: "The lookup was stopped." });
 		steps++;
 
-		const { decision, usage } = await deps.decide({ job, log, page, feedback });
+		const { decision, usage, budgetRefusal } = await deps.decide({ job, log, page, feedback });
+		if (budgetRefusal) return fail("budget_pool", budgetRefusal);
 		feedback = null;
 		tokens += (usage?.input ?? 0) + (usage?.output ?? 0);
 

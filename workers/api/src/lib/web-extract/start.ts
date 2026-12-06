@@ -4,15 +4,18 @@
  *
  * Order matters and every step before the browser is a refusal that costs nothing:
  *   1. validate the input (caps in bytes, refused never cut; the schema must be one we can enforce);
- *   2. a local runner must be attached — otherwise fail fast with `runner_offline`, never queue;
- *   3. the runner must know this task type (an older runner would not sandbox it);
- *   4. claim the instance's single run slot;
- *   5. create the runner task and start the Workflow that drives it.
+ *   2. the account's spend pool must have room (429 `account_spend_limit`);
+ *   3. a local runner must be attached — otherwise fail fast with `runner_offline`, never queue;
+ *   4. the runner must know this task type (an older runner would not sandbox it);
+ *   5. claim the instance's single run slot;
+ *   6. open the run's own spend pool and its `agent_loop_runs` row (what `stop_work` and pausing the instance reach), create the runner task and start the Workflow that drives it.
  *
  * No approval step exists on this path: `requiresApproval` is never read from the request. That is
  * only acceptable because of the sandbox (`sandbox.ts`, and the runner's own copy of it).
  */
 import { HttpError } from "../auth.js";
+import { createLoopRun, finishLoopRun } from "../agent-loop-store.js";
+import { accountCeilingRefusal, openBudget } from "../delegation-budget-store.js";
 import { clipMarked } from "../clip-marked.js";
 import { logEvent } from "../events.js";
 import { touchInstanceActivity } from "../instance-config.js";
@@ -44,6 +47,10 @@ export function parseWebExtractInput(input: unknown): WebExtractJob {
 export async function startWebExtract(env: Env, instanceId: string, userId: string, input: unknown): Promise<Record<string, unknown>> {
 	const job = parseWebExtractInput(input);
 
+	// Refused before anything is opened or counted (#1754). The same account backstop every other autonomous run draws on.
+	const spendRefusal = await accountCeilingRefusal(env, userId);
+	if (spendRefusal) throw new HttpError(429, `account_spend_limit: ${spendRefusal}`);
+
 	let runtime: Awaited<ReturnType<typeof requireLiveRuntime>>;
 	try {
 		runtime = await requireLiveRuntime(env, instanceId, userId);
@@ -64,6 +71,7 @@ export async function startWebExtract(env: Env, instanceId: string, userId: stri
 	if (!claimId) throw new HttpError(409, "A web lookup is already running on this agent.");
 
 	let taskId = "";
+	const loopRunId = crypto.randomUUID();
 	try {
 		const res = await callRuntime(env, runtime, "/tasks", {
 			method: "POST",
@@ -83,13 +91,18 @@ export async function startWebExtract(env: Env, instanceId: string, userId: stri
 		taskId = payload.id;
 		await bindWebExtractRun(env, claimId, taskId);
 		await mirrorRuntimeTasks(env, instanceId, userId, payload);
-		await env.WEB_EXTRACT.create({ id: taskId, params: { instanceId, userId, taskId, job } });
+		// Its own pool, so every model call reserves against the account ceiling; and the run row, so `stop_work` and pause can reach it.
+		const budgetId = (await openBudget(env, userId, instanceId)).id;
+		const made = await createLoopRun(env, { runId: loopRunId, userId, instanceId, objective: "Web lookup", maxIterations: WEB_EXTRACT_LIMITS.maxSteps, budgetId, startedAt: Date.now() });
+		if (!made) throw new HttpError(500, "The lookup could not be started.");
+		await env.WEB_EXTRACT.create({ id: taskId, params: { instanceId, userId, taskId, job, budgetId, loopRunId } });
 		void touchInstanceActivity(env, instanceId, userId);
 		await logEvent(env, { source: "web-extract", event: "web_extract.start", message: "Web lookup started", userId, instanceId, traceId: taskId });
 		return { ...payload, status: "running" };
 	} catch (e) {
 		// Not left holding the slot: closed with a reason, and the runner's task cancelled if it was made.
 		if (taskId) {
+			await finishLoopRun(env, loopRunId, "failed", "The lookup could not be started.", Date.now()).catch(() => undefined);
 			await finishWebExtractRun(env, taskId, { status: "failed", sources: [], error: "failed", reason: "The lookup could not be started.", steps: 0, visited: [] }).catch(() => undefined);
 			await callRuntime(env, runtime, `/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" }).catch(() => undefined);
 		} else {

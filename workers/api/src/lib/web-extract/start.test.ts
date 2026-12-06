@@ -82,7 +82,7 @@ describe("starting a web.extract run (#1751)", () => {
 		const body = JSON.parse(String(post?.init?.body));
 		expect(body).toMatchObject({ type: "web.extract", requiresApproval: false });
 		expect(body.input).toEqual({ instruction: INPUT.instruction }); // the schema and rules stay out of the board card
-		expect(created).toEqual([{ id: "task_1", params: { instanceId: "i", userId: "u", taskId: "task_1", job: { instruction: INPUT.instruction, formatRules: "ChordPro", schema: INPUT.schema } } }]);
+		expect(created).toEqual([{ id: "task_1", params: { instanceId: "i", userId: "u", taskId: "task_1", job: { instruction: INPUT.instruction, formatRules: "ChordPro", schema: INPUT.schema }, budgetId: expect.any(String), loopRunId: expect.any(String) } }]);
 		expect(await getWebExtractRun(env, "i", "u", "task_1")).toMatchObject({ status: "queued", sources: [] });
 	});
 
@@ -97,5 +97,36 @@ describe("starting a web.extract run (#1751)", () => {
 		expect(await getWebExtractRun(env, "i", "u", "task_1")).toMatchObject({ status: "failed" });
 		expect(runtime.calls.some((c) => c.path === "/tasks/task_1/cancel")).toBe(true);
 		await expect(startWebExtract(env, "i", "u", INPUT)).resolves.toMatchObject({ id: "task_2" });
+	});
+});
+
+describe("web.extract spend pool and stop (#1754)", () => {
+	it("opens its own pool and an agent_loop_runs row, so stop_work and pausing the instance can reach it", async () => {
+		await startWebExtract(env, "i", "u", INPUT);
+		const { params } = created[0] as { params: { budgetId: string; loopRunId: string } };
+		const run = await d1.DB.prepare("SELECT status, instance_id, budget_id, cancel_requested FROM agent_loop_runs WHERE run_id = ?1").bind(params.loopRunId).first();
+		expect(run).toEqual({ status: "running", instance_id: "i", budget_id: params.budgetId, cancel_requested: 0 });
+		expect(await d1.DB.prepare("SELECT status FROM delegation_budgets WHERE id = ?1").bind(params.budgetId).first()).toEqual({ status: "open" });
+		const { listActiveRuns, requestCancel, isCancelRequested } = await import("../agent-loop-store.js");
+		const active = await listActiveRuns(env, "u", "i");
+		expect(active.map((r) => r.runId)).toEqual([params.loopRunId]);
+		expect(await requestCancel(env, "u", params.loopRunId)).toBe(true);
+		expect(await isCancelRequested(env, params.loopRunId)).toBe(true);
+	});
+
+	it("refuses a new run with account_spend_limit once the account pool is exhausted, opening and counting nothing", async () => {
+		const tight = { ...env, BUDGET_ENFORCE: "1", ACCOUNT_DAILY_TOKEN_CEILING: "1000" } as unknown as Env;
+		d1.exec(`INSERT INTO ai_usage(id,user_id,provider,model,kind,input_tokens,output_tokens,cost_micros) VALUES ('x','u','anthropic','m','chat',900,200,10)`);
+		await expect(startWebExtract(tight, "i", "u", INPUT)).rejects.toMatchObject({ status: 429, message: expect.stringMatching(/^account_spend_limit: Stopped: .* tokens consumed/) });
+		expect(runtime.calls).toEqual([]);
+		expect(created).toEqual([]);
+		expect(await d1.DB.prepare("SELECT COUNT(*) AS n FROM agent_loop_runs").first()).toEqual({ n: 0 });
+		expect(await d1.DB.prepare("SELECT COUNT(*) AS n FROM web_extract_runs").first()).toEqual({ n: 0 });
+	});
+
+	it("closes the run row when the workflow cannot start", async () => {
+		const failing = { ...env, WEB_EXTRACT: { create: async () => { throw new Error("no workflow"); } } } as unknown as Env;
+		await expect(startWebExtract(failing, "i", "u", INPUT)).rejects.toThrow("no workflow");
+		expect(await d1.DB.prepare("SELECT status FROM agent_loop_runs").first()).toEqual({ status: "failed" });
 	});
 });

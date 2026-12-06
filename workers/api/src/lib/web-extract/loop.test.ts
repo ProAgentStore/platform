@@ -16,14 +16,15 @@ const page = (url: string, snapshot = '- heading "Earth Angel" [ref=e1]\n- link 
 type Call = { name: string; arguments?: Record<string, unknown> };
 
 /** A scripted "model": each turn returns the next tool call, decoded by the REAL decoder. */
-function harness(script: Call[], opts: { landed?: (a: BrowserAction) => string; pageFor?: (url: string) => WebExtractPage; usage?: number; clock?: () => number } = {}) {
+function harness(script: Call[], opts: { landed?: (a: BrowserAction) => string; pageFor?: (url: string) => WebExtractPage; usage?: number; clock?: () => number; stopAfter?: number; refuseAt?: number } = {}) {
 	const acted: BrowserAction[] = [];
 	const visits: string[] = [];
 	let turn = 0;
 	let here = "about:blank";
 	const deps: WebExtractDeps = {
 		now: opts.clock ?? (() => 0),
-		decide: async () => ({ decision: toolCallToDecision(script[Math.min(turn++, script.length - 1)]), usage: { input: opts.usage ?? 100, output: 10 } }),
+		stopRequested: async () => turn >= (opts.stopAfter ?? Infinity),
+		decide: async () => turn === opts.refuseAt ? { decision: toolCallToDecision({ name: "scroll" }), budgetRefusal: "pool spent" } : ({ decision: toolCallToDecision(script[Math.min(turn++, script.length - 1)]), usage: { input: opts.usage ?? 100, output: 10 } }),
 		act: async (a) => { acted.push(a); here = opts.landed ? opts.landed(a) : a.action === "navigate" ? (a.url as string) : here; return { url: here }; },
 		snapshot: async () => (opts.pageFor ? opts.pageFor(here) : page(here)),
 		onVisit: async (url) => { visits.push(url); },
@@ -149,5 +150,21 @@ describe("web.extract prompt fencing (ADR 0006, #1751)", () => {
 	it("keeps the platform's own note outside every fence", () => {
 		const after = message.slice(message.lastIndexOf(`</${FENCE_TAG}>`));
 		expect(after).toContain("Note from the platform about your last turn: That answer was rejected");
+	});
+});
+
+describe("web.extract stop and spend pool (#1754)", () => {
+	it("a stop request ends the run before the next model call, with no further action", async () => {
+		const h = harness([{ name: "navigate", arguments: { url: "https://a.example.com/" } }, { name: "scroll" }], { stopAfter: 1 });
+		const out = await runWebExtract(h.deps, JOB, 0);
+		expect(out).toMatchObject({ status: "cancelled", error: "cancelled" });
+		expect(h.acted).toHaveLength(1);
+	});
+
+	it("the account spend pool refusing a step fails the run with budget_pool and its message", async () => {
+		const h = harness([{ name: "navigate", arguments: { url: "https://a.example.com/" } }], { refuseAt: 1 });
+		const out = await runWebExtract(h.deps, JOB, 0);
+		expect(out).toMatchObject({ status: "failed", error: "budget_pool", reason: "pool spent" });
+		expect(h.acted).toHaveLength(1);
 	});
 });

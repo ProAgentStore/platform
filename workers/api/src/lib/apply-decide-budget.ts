@@ -65,22 +65,25 @@ import type { Env } from "../types.js";
 export const APPLY_RESERVE_MICROS = 150_000; // $0.15
 
 /**
- * Run one `decide` against the run's pool.
+ * Run one model step against the run's pool. `refused` builds the caller's own clean terminal value
+ * from the refusal message, so the same gate serves the apply loop and `web.extract` (#1754).
  *
  * No pool (`budgetId` absent) → the call runs exactly as before, which keeps every caller that has
  * not been given one working unchanged.
  */
-export async function decideWithinBudget(
+export async function withinBudget<T>(
 	env: Env,
 	scope: { userId: string; instanceId: string; budgetId?: string | null; depth?: number },
-	decide: () => Promise<ApplyDecision>,
-): Promise<ApplyDecision> {
+	decide: () => Promise<T>,
+	refused: (message: string | undefined) => T,
+	reserveMicros: number = APPLY_RESERVE_MICROS,
+): Promise<T> {
 	const { userId, instanceId } = scope;
 	const budgetId = scope.budgetId ?? null;
 	if (!budgetId) return decide();
 
 	const depth = scope.depth ?? 0;
-	const draw = await reserve(env, userId, budgetId, { depth, estimatedCostMicros: APPLY_RESERVE_MICROS });
+	const draw = await reserve(env, userId, budgetId, { depth, estimatedCostMicros: reserveMicros });
 	if (!draw.ok) {
 		// `account_ceiling` is the ACCOUNT's rolling 24h backstop tripping, not this tree's pool
 		// being spent. Closing the shared budget for it stops every sibling drawing on the same pool
@@ -88,19 +91,7 @@ export async function decideWithinBudget(
 		if (draw.reason && draw.reason !== "not_found" && draw.reason !== "closed" && draw.reason !== "account_ceiling") {
 			await markExhausted(env, userId, budgetId, draw.reason, depth).catch(() => undefined);
 		}
-		// A clean terminal decision rather than a throw: `runApplyLoop` ends the application on a
-		// `finish`, so the run stops with a reason the human reads on the board, the transcript is
-		// still saved to the per-ATS cache, and the browser session is left as it is.
-		//
-		// `blocked` is the only honest one of the four `finish` statuses — it did not submit, the job
-		// did not expire, and it is not `ready`. The wording matters more than it looks: a `blocked`
-		// finish whose detail mentions a captcha is re-routed to a human takeover
-		// (`apply-loop.ts:219`), so this sentence deliberately says nothing about robots or
-		// verification, and the test beside this file holds it to that.
-		return {
-			thought: "the run's spend pool refused the next step",
-			finish: { status: "blocked", detail: draw.message ?? "This application hit its spend limit." },
-		};
+		return refused(draw.message);
 	}
 	const before = await instanceSpendMicros(env, userId, instanceId);
 	try {
@@ -112,7 +103,29 @@ export async function decideWithinBudget(
 		// on the same tree). The read may itself fail, and a `finally` must not throw (it would
 		// replace the decide's real error), so an unreadable ledger charges the whole reservation:
 		// over-charging stops a run early, under-charging lets a runaway continue.
-		const after = await instanceSpendMicros(env, userId, instanceId).catch(() => before + (draw.reserved ?? APPLY_RESERVE_MICROS));
-		await settle(env, userId, budgetId, draw.reserved ?? APPLY_RESERVE_MICROS, Math.max(0, after - before)).catch(() => undefined);
+		const after = await instanceSpendMicros(env, userId, instanceId).catch(() => before + (draw.reserved ?? reserveMicros));
+		await settle(env, userId, budgetId, draw.reserved ?? reserveMicros, Math.max(0, after - before)).catch(() => undefined);
 	}
+}
+
+/**
+ * The apply loop's gate: a refusal is a clean terminal decision rather than a throw. `runApplyLoop`
+ * ends the application on a `finish`, so the run stops with a reason the human reads on the board,
+ * the transcript is still saved to the per-ATS cache, and the browser session is left as it is.
+ *
+ * `blocked` is the only honest one of the four `finish` statuses — it did not submit, the job did
+ * not expire, and it is not `ready`. The wording matters more than it looks: a `blocked` finish
+ * whose detail mentions a captcha is re-routed to a human takeover (`apply-loop.ts:219`), so this
+ * sentence deliberately says nothing about robots or verification, and the test beside this file
+ * holds it to that.
+ */
+export function decideWithinBudget(
+	env: Env,
+	scope: { userId: string; instanceId: string; budgetId?: string | null; depth?: number },
+	decide: () => Promise<ApplyDecision>,
+): Promise<ApplyDecision> {
+	return withinBudget(env, scope, decide, (message) => ({
+		thought: "the run's spend pool refused the next step",
+		finish: { status: "blocked", detail: message ?? "This application hit its spend limit." },
+	}));
 }

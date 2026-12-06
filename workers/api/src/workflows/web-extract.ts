@@ -1,4 +1,7 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { withinBudget } from "../lib/apply-decide-budget.js";
+import { browserRunTick } from "../lib/browser-run.js";
+import { finishLoopRun } from "../lib/agent-loop-store.js";
 import { clipMarked } from "../lib/clip-marked.js";
 import { logError } from "../lib/error-log.js";
 import { logEvent } from "../lib/events.js";
@@ -15,6 +18,9 @@ export interface WebExtractParams {
 	/** The runner task id this run drives; also the `web_extract_runs` key. */
 	taskId: string;
 	job: WebExtractJob;
+	/** The run's spend pool (draws on the account ceiling) and the `agent_loop_runs` row `stop_work` and pause reach it through (#1754). */
+	budgetId: string;
+	loopRunId: string;
 }
 
 const retry = { retries: { limit: 1, delay: "2 seconds" as const, backoff: "constant" as const }, timeout: "2 minutes" as const };
@@ -23,6 +29,9 @@ const once = { retries: { limit: 0, delay: "2 seconds" as const, backoff: "const
 
 /** Pages recorded on the run row and the timeline; a run is capped at 20 steps, so this is headroom, not a limit anyone meets. */
 const MAX_VISITED = 100;
+
+/** How the run's `agent_loop_runs` row records the end. A step/time cap is `failed`, not the resumable `max_iterations`: nothing continues a lookup. */
+const loopStopReason = (o: WebExtractOutcome) => (o.status === "completed" ? "done" : o.status === "cancelled" ? "cancelled" : o.error === "budget_spend" || o.error === "budget_pool" ? "budget" : "failed") as "done" | "cancelled" | "budget" | "failed";
 
 const STOPPED_RE = /task was stopped|was cancelled|no further browser action is permitted/i;
 
@@ -53,7 +62,7 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 	}
 
 	private async runInner(event: WorkflowEvent<WebExtractParams>, step: WorkflowStep): Promise<WebExtractOutcome> {
-		const { instanceId, userId, taskId, job } = event.payload;
+		const { instanceId, userId, taskId, job, budgetId, loopRunId } = event.payload;
 		const env = this.env;
 
 		const startedAt = await step.do("start", async () => { await markWebExtractRunning(env, taskId); return Date.now(); });
@@ -73,9 +82,17 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 			// The decision crosses the step boundary as JSON text: its `result` is arbitrary model JSON, which the step's `Serializable` type cannot follow.
 			decide: async (p) => {
 				steps++;
-				const text = await step.do(`s${n++}-decide`, retry, async () => JSON.stringify(await decideWebExtract(env, userId, p, { kind: "chat", instanceId, traceId: taskId })));
+				// Reserve, call, settle in ONE step (see `withinBudget`): the run draws on the account's spend pool like every other autonomous run.
+				const text = await step.do(`s${n++}-decide`, retry, async () => JSON.stringify(await withinBudget(
+					env,
+					{ userId, instanceId, budgetId },
+					() => decideWebExtract(env, userId, p, { kind: "chat", instanceId, traceId: taskId }),
+					(message) => { const reason = message ?? "This lookup hit its spend limit."; return { decision: { kind: "refused" as const, reason }, budgetRefusal: reason }; },
+				)));
 				return JSON.parse(text) as Awaited<ReturnType<Parameters<typeof runWebExtract>[0]["decide"]>>;
 			},
+			// Also the run's heartbeat, so the stale sweep does not close a live lookup.
+			stopRequested: () => step.do(`s${n++}-stop`, async () => browserRunTick(env, loopRunId)),
 			act: (action) => step.do(`s${n++}-act`, once, async () => {
 				try {
 					const r = await callRunner<{ url?: string; websiteAccess?: unknown }>(conn, "/browser/act", { ...action, taskId, screenshot: false });
@@ -107,6 +124,7 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 	/** Record the terminal state, close the runner's task (which releases its throwaway profile), and trace it. */
 	private async close(conn: RunnerConn | null, p: WebExtractParams, o: WebExtractOutcome): Promise<void> {
 		const env = this.env;
+		await finishLoopRun(env, p.loopRunId, loopStopReason(o), o.reason ?? o.status, Date.now()).catch(() => undefined);
 		await finishWebExtractRun(env, p.taskId, {
 			status: o.status,
 			...(o.result ? { result: o.result } : {}),

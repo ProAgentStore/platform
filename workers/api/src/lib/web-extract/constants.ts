@@ -37,6 +37,7 @@ export type WebExtractError =
 	| "budget_time"
 	| "budget_steps"
 	| "budget_spend"
+	| "budget_pool"
 	| "blocked"
 	| "no_result"
 	| "schema_mismatch"

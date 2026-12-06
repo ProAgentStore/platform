@@ -105,7 +105,7 @@ const CONSUMERS: Record<string, Consumer> = {
 	},
 	"web-extract.ts": {
 		reads: "isTransientInfraError",
-		bound: "UNBOUNDED — no agent_loop_runs row; replay is limited by the run's own 3-minute wall clock and 20-step cap (#1751)",
+		bound: "UNBOUNDED — no interruptions counter; replay is limited by the run's own 3-minute wall clock and 20-step cap (#1751)",
 	},
 };
 

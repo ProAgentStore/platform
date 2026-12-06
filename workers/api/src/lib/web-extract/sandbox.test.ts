@@ -102,6 +102,9 @@ describe("web.extract imports nothing that could act (#1751)", () => {
 
 	it("the Workflow's imports are pinned: a new one is a decision, not an accident", () => {
 		expect(imports(workflow).sort()).toEqual([
+			"../lib/agent-loop-store.js",
+			"../lib/apply-decide-budget.js",
+			"../lib/browser-run.js",
 			"../lib/clip-marked.js",
 			"../lib/error-log.js",
 			"../lib/events.js",

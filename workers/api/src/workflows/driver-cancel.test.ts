@@ -113,6 +113,11 @@ const CANCEL_PATHS: Record<string, CancelPath> = {
 		mintedBy: "routes/instances-browse.ts startBrowserTask (#560)",
 		latency: "one browser step, or one 5s handoff poll while waiting on a human (#560)",
 	},
+	"web-extract.ts": {
+		reads: "browserRunTick",
+		mintedBy: "lib/web-extract/start.ts startWebExtract (#1754)",
+		latency: "the model call in flight (60s cap) plus one browser step — the flag is read before every model call; pausing the instance reaches it the same way",
+	},
 	"pipeline-run.ts": {
 		reads: "isCancelRequested",
 		mintedBy: "lib/pipeline-run-start.ts startPipelineRun (#619)",
@@ -123,11 +128,9 @@ const CANCEL_PATHS: Record<string, CancelPath> = {
 /**
  * Drivers that CANNOT be stopped, each with the reason and the ticket — the honest denominator.
  *
- * Empty: all five drivers are now stoppable (#619 fixed the last one).
+ * Empty: all six drivers are stoppable (#619 fixed the last of five; #1754 gave web-extract its row).
  */
-const NO_CANCEL_PATH: Record<string, string> = {
-	"web-extract.ts": "a read-only lookup (#1751) with no agent_loop_runs row, so stop_work cannot reach it; it is stopped through the runtime task's own cancel (the runner flags the task and the next snapshot reports it), and is bounded to 3 minutes and 20 steps regardless",
-};
+const NO_CANCEL_PATH: Record<string, string> = {};
 
 const files = readdirSync(DIR)
 	.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
@@ -173,7 +176,7 @@ describe("every durable driver can be stopped", () => {
 		// G2: the number in the passing output. Five of five today (#619) — and if that ratio silently
 		// became four of six, this line is where it would be visible.
 		const stoppable = Object.keys(CANCEL_PATHS).length;
-		expect(`${stoppable} of ${drivers.length} drivers are stoppable`).toBe(`5 of 6 drivers are stoppable`);
+		expect(`${stoppable} of ${drivers.length} drivers are stoppable`).toBe(`6 of 6 drivers are stoppable`);
 	});
 
 	it.each(Object.keys(CANCEL_PATHS))("%s CALLS the cancellation the registry credits it with", (file) => {
@@ -209,6 +212,15 @@ describe("the two browser drivers are reachable at all", () => {
 		expect(src, `${rel} no longer mints an agent_loop_runs row`).toMatch(/createLoopRun\(/);
 		const call = src.slice(src.indexOf(create));
 		expect(call.slice(0, 400), `${rel} does not pass loopRunId to ${create}`).toMatch(/loopRunId/);
+	});
+});
+
+describe("the web-extract driver is reachable at all (#1754)", () => {
+	it("lib/web-extract/start.ts mints an agent_loop_runs row and passes loopRunId to WEB_EXTRACT.create", () => {
+		const src = readFileSync(join(SRC, "lib/web-extract/start.ts"), "utf8");
+		expect(src, "start.ts no longer calls createLoopRun").toMatch(/createLoopRun\(/);
+		const call = src.slice(src.indexOf("WEB_EXTRACT.create"));
+		expect(call.slice(0, 300), "start.ts does not pass loopRunId to WEB_EXTRACT.create").toMatch(/loopRunId/);
 	});
 });
 

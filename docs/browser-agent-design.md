@@ -307,6 +307,13 @@ and `schema`. The system prompt contains no caller text.
 instance. A schema-invalid answer is sent back twice, then the run fails (`schema_mismatch`); there is no free-text
 fallback. `sources` is cut to pages the run actually opened, and at least one is required.
 
+**Spend pool and stop (#1754).** Every run opens its own pool (`openBudget`) and each model call reserves and settles
+against it (`withinBudget`), so it counts toward the account's rolling 24h ceilings like any other autonomous run. Those
+ceilings only refuse when `BUDGET_ENFORCE` is on (#485); then a new run is refused up front with `429
+account_spend_limit: ...` (an app grant's daily count is refunded), and a run already going ends `budget_pool`. Each run
+also has an `agent_loop_runs` row, so `stop_work` and pausing the instance cancel it: the flag is read before every model
+call, so it ends after the model call in flight (60 s cap) and one browser step. Cancelling the task still works too.
+
 **Where it runs.** The owner's local runner. With none attached the request fails at once with `503 runner_offline`;
 nothing is queued. Each page opened is recorded on the instance timeline (`web_extract.visit` events, trace id = the
 task id). Results live in `web_extract_runs` and are deleted after seven days.

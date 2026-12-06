@@ -283,6 +283,39 @@ export function isBudgetEnforced(env: Env): boolean {
 	return env.BUDGET_ENFORCE === "1" || env.BUDGET_ENFORCE === "true";
 }
 
+/**
+ * Why the account's rolling 24h backstop refuses new work right now, or null. Observe-only unless
+ * BUDGET_ENFORCE (#485): the ceilings are still measured, but only stop a run when enforced.
+ *
+ * Shared by `reserve` (every step) and by run starts that refuse before opening anything (#1754).
+ */
+export async function accountCeilingRefusal(env: Env, userId: string): Promise<string | null> {
+	const [window, ceilings] = await Promise.all([
+		accountUsageSince(env, userId, DAILY_WINDOW_HOURS),
+		resolveAccountCeilings(env, userId),
+	]);
+	if (!isBudgetEnforced(env)) return null;
+	if (window.chargedMicros >= ceilings.chargedMicrosCeiling) {
+		// Names what was counted and over what window. "The $50 daily limit has been hit" sent
+		// the user of #343 to a provider dashboard that showed nothing for that day, because
+		// the figure that tripped it was never on any bill.
+		return (
+			`Stopped: ${formatMicros(window.chargedMicros)} of charged AI spend in the last ${DAILY_WINDOW_HOURS}h across all your runs, ` +
+			`against a ${formatMicros(ceilings.chargedMicrosCeiling)} account circuit breaker. That counts only calls billed to your own provider ` +
+			`API key or paid by the platform — subscription and unattributed coding-engine usage is excluded, because it is tokens rather ` +
+			`than money. See Usage for the breakdown; it resets as older usage ages out. To raise this limit, ask your platform operator.`
+		);
+	}
+	if (window.tokens >= ceilings.tokenCeiling) {
+		return (
+			`Stopped: ${formatTokens(window.tokens)} tokens consumed in the last ${DAILY_WINDOW_HOURS}h across all your runs, against a ` +
+			`${formatTokens(ceilings.tokenCeiling)} account circuit breaker. This one is in tokens, not dollars, because most coding-engine ` +
+			`work draws a subscription allowance rather than a bill. It resets as older usage ages out. To raise this limit, ask your platform operator.`
+		);
+	}
+	return null;
+}
+
 export async function reserve(
 	env: Env,
 	userId: string,
@@ -304,36 +337,8 @@ export async function reserve(
 	//
 	// Ceilings are resolved from D1 (per-account → platform-default → env → constant) so an
 	// operator can adjust them without a deploy (#474, migration 0113).
-	const [window, ceilings] = await Promise.all([
-		accountUsageSince(env, userId, DAILY_WINDOW_HOURS),
-		resolveAccountCeilings(env, userId),
-	]);
-	// SWITCHED OFF (observe-only) as of #485 — the two ceilings are computed so we still MEASURE
-	// distance-to-limit, but they only stop a run when isBudgetEnforced(env). Structural caps below stay.
-	if (isBudgetEnforced(env) && window.chargedMicros >= ceilings.chargedMicrosCeiling) {
-		return {
-			ok: false,
-			reason: "account_ceiling",
-			// Names what was counted and over what window. "The $50 daily limit has been hit" sent
-			// the user of #343 to a provider dashboard that showed nothing for that day, because
-			// the figure that tripped it was never on any bill.
-			message:
-				`Stopped: ${formatMicros(window.chargedMicros)} of charged AI spend in the last ${DAILY_WINDOW_HOURS}h across all your runs, ` +
-				`against a ${formatMicros(ceilings.chargedMicrosCeiling)} account circuit breaker. That counts only calls billed to your own provider ` +
-				`API key or paid by the platform — subscription and unattributed coding-engine usage is excluded, because it is tokens rather ` +
-				`than money. See Usage for the breakdown; it resets as older usage ages out. To raise this limit, ask your platform operator.`,
-		};
-	}
-	if (isBudgetEnforced(env) && window.tokens >= ceilings.tokenCeiling) {
-		return {
-			ok: false,
-			reason: "account_ceiling",
-			message:
-				`Stopped: ${formatTokens(window.tokens)} tokens consumed in the last ${DAILY_WINDOW_HOURS}h across all your runs, against a ` +
-				`${formatTokens(ceilings.tokenCeiling)} account circuit breaker. This one is in tokens, not dollars, because most coding-engine ` +
-				`work draws a subscription allowance rather than a bill. It resets as older usage ages out. To raise this limit, ask your platform operator.`,
-		};
-	}
+	const refusal = await accountCeilingRefusal(env, userId);
+	if (refusal) return { ok: false, reason: "account_ceiling", message: refusal };
 
 	const res = await env.DB.prepare(
 		`UPDATE delegation_budgets
