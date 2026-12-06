@@ -5,6 +5,7 @@ import ToolPermissions from "../../components/ToolPermissions";
 import EmailWorkerPanel from "../../components/EmailWorkerPanel";
 import AgentAccountChoice from "../../components/AgentAccountChoice";
 import GmailIdentityPanel from "../../components/GmailIdentityPanel";
+import { AppGrantsPanel } from "../../components/AppGrantsPanel";
 import { CalendarConnectorPanel } from "../../components/CalendarConnectorPanel";
 import { DiscordConnectorPanel } from "../../components/DiscordConnectorPanel";
 import { FileConnectorPanel } from "../../components/FileConnectorPanel";
@@ -198,6 +199,8 @@ export default function ConnectorsSection({
 			{showsDiscord && <DiscordConnectorPanel grants={discordGrants} message={discordMsg} onAddGrant={onAddDiscordGrant} onRemoveGrant={onRemoveDiscordGrant} />}
 
 			{showsCalendar && <CalendarConnectorPanel instanceId={instanceId} />}
+
+			<AppGrantsPanel instanceId={instanceId} />
 
 			{showsEmail && (
 				<div className="mt-4" data-testid="settings-gmail-group">

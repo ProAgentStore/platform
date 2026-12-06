@@ -232,6 +232,11 @@ const KNOWN_GAPS = [
 		match: /^GET \/v1\/instances\/\{\}\/board\/projection$/,
 	},
 	{
+		label: "Outside apps' grants on an instance (#1752)",
+		why: "The console's Permissions & Connections lists the FreeAppStore apps allowed to run web.extract on an instance and revokes one. The grant itself is made by the owner on the consent screen, not by an agent; MCP has no tool to list or revoke one yet. File one when an agent needs it.",
+		match: /^(GET|DELETE) \/v1\/instances\/\{\}\/app-grants(\/\{\})?$/,
+	},
+	{
 		label: "Original Finder budget, scope and queue (#1616)",
 		why: "Settings -> Agent sets the Finder's daily research budget and scope, and Activity -> History lists its queue. MCP has no tool for either yet (the routes landed in #1608 REST-only); file one when an agent needs to read or change them.",
 		match: /^(GET \/v1\/instances\/\{\}\/original-finder|PUT \/v1\/instances\/\{\}\/original-finder\/settings)$/,

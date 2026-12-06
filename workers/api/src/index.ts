@@ -2,6 +2,8 @@ import { sweepBrowserEvidence } from "./lib/browser-evidence.js";
 import { sweepExpiredWebExtractRuns } from "./lib/web-extract/store.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { appGrantGate } from "./routes/app-grant-gate.js";
+import { appGrantRoutes, instanceAppGrantRoutes } from "./routes/app-grants.js";
 import { HttpError } from "./lib/auth.js";
 import { setServerBuild } from "./lib/error-log.js";
 import { REQUEST_ID_HEADER, currentRequestId, requestIdFor, requestRecorded, withRequestId } from "./lib/request-context.js";
@@ -202,6 +204,8 @@ app.use("*", async (c, next) => {
 
 // Rate limiting: 60 req/min default, 10 req/min for expensive routes
 app.use("/v1/*", rateLimitDefault());
+// An outside app's scoped grant token (#1752) is served, or refused, right here: it reaches two task routes on one instance and nothing else, and is not a session anywhere else.
+app.use("/v1/*", appGrantGate());
 // The account approval gate (#1268): a configuration change the owner chose to gate is held, not applied, until they approve it from their phone. One decision point for the console, REST and every MCP tool.
 app.use("/v1/*", approvalGate());
 app.use("/v1/agents/*/chat", rateLimitStrict());
@@ -296,6 +300,8 @@ app.route("/v1/budget", budgetRoutes); // platform: /v1/budget/limits — accoun
 app.route("/v1", statsRoutes); // per-agent stats cards: /v1/stats/sources, /v1/instances/:id/stats, /v1/agents/:id/stats-schema
 app.route("/v1", mcpAuditRoutes); // platform: /v1/mcp-audit — the caller's OWN MCP tool-call history
 app.route("/v1/batch", batchRoutes);       // /v1/batch/bulk-visibility, /bulk-delete     // /v1/agents/:id/export, /import
+app.route("/v1/app-grants", appGrantRoutes); // owner side of an outside app's scoped grant: eligible instances, record consent (#1752)
+app.route("/v1/instances", instanceAppGrantRoutes); // /v1/instances/:id/app-grants — list and revoke (#1752)
 app.route("/v1/keys", keysRoutes); // /v1/keys/providers, /status, /:provider, /proxy/:host/*
 app.route("/v1/email", emailRoutes); // /v1/email/google/start, /callback, /status, DELETE /google
 app.route("/v1/email-worker", emailWorkerRoutes); // /v1/email-worker/connections (add/test/revoke), /connections/test (#1269)

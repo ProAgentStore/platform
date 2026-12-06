@@ -58,18 +58,35 @@ export interface GrantProps {
 	mcpSubject?: string;
 	/** The retention chosen at authorization; absent on a grant that predates #1749. */
 	retentionDays?: RetentionDays;
+	/** Set on a grant made for an outside app (#1752): the grant row on the PAGS API this authorization is for. Such a grant reaches only `/v1/instances/…` tasks, never `/mcp`. */
+	appGrant?: AppGrantProps;
 }
 
-const envStore = new AsyncLocalStorage<{ SESSION_SIGNING_KEY?: string }>();
+export interface AppGrantProps {
+	/** `instance_app_grants.id` on the PAGS API. */
+	id: string;
+	instanceId: string;
+	/** `fas:<appId>`. */
+	app: string;
+	dailyCap: number;
+}
+
+/** The env the token-exchange callback needs: the key that signs grant tokens, and where the PAGS API is. */
+export interface ProviderCallEnv {
+	SESSION_SIGNING_KEY?: string;
+	API_BASE?: string;
+}
+
+const envStore = new AsyncLocalStorage<ProviderCallEnv>();
 
 /** The env of the request being served, when there is one — read by the token-exchange callback. */
-export const currentProviderEnv = (): { SESSION_SIGNING_KEY?: string } | undefined => envStore.getStore();
+export const currentProviderEnv = (): ProviderCallEnv | undefined => envStore.getStore();
 
 /** Make the Worker's env readable by the token-exchange callback, which the library calls without it. */
 export function withProviderEnv<H extends { fetch: (request: Request, env: never, ctx: ExecutionContext) => Promise<Response> | Response }>(handler: H): H {
 	const wrapped = {
 		...handler,
-		fetch: (request: Request, env: { SESSION_SIGNING_KEY?: string }, ctx: ExecutionContext) => envStore.run({ SESSION_SIGNING_KEY: env.SESSION_SIGNING_KEY }, () => (handler.fetch as (r: Request, e: unknown, c: ExecutionContext) => Promise<Response> | Response)(request, env, ctx)),
+		fetch: (request: Request, env: ProviderCallEnv, ctx: ExecutionContext) => envStore.run({ SESSION_SIGNING_KEY: env.SESSION_SIGNING_KEY, API_BASE: env.API_BASE }, () => (handler.fetch as (r: Request, e: unknown, c: ExecutionContext) => Promise<Response> | Response)(request, env, ctx)),
 	};
 	return wrapped as unknown as H;
 }

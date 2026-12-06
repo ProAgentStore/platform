@@ -152,6 +152,34 @@ export async function verifyLeadActionToken(token: string, signingKey: string): 
 	return p;
 }
 
+/**
+ * The credential an outside app's OAuth grant carries (#1752). NOT a session: it has a `typ`, so `verifySession` refuses it everywhere, and the only code that
+ * accepts it is `app-grant-gate.ts`, which lets it reach two routes on one instance. The MCP worker signs it (same key) into the grant it issues and re-signs
+ * it, short-lived, on every access token; the platform still checks the grant row (revoked? cap?) on every call.
+ */
+export interface AppGrantToken {
+	typ: "app-grant";
+	/** `instance_app_grants.id`. */
+	gid: string;
+	uid: string;
+	instanceId: string;
+	/** `fas:<appId>`. */
+	app: string;
+	exp: number;
+}
+
+export async function signAppGrantToken(claims: Omit<AppGrantToken, "typ" | "exp">, signingKey: string, ttlSeconds: number): Promise<string> {
+	return signPayload<AppGrantToken>({ typ: "app-grant", ...claims, exp: Math.floor(Date.now() / 1000) + ttlSeconds }, signingKey);
+}
+
+/** The claims of a validly signed app-grant token, expired or not: the gate answers an expired one 401 and a forged or other one not at all. */
+export async function readAppGrantToken(token: string, signingKey: string): Promise<AppGrantToken | null> {
+	const p = await verifyPayload<AppGrantToken>(token, signingKey);
+	if (p?.typ !== "app-grant" || typeof p.exp !== "number") return null;
+	if (!p.gid || !p.uid || !p.instanceId || !p.app) return null;
+	return p;
+}
+
 /** Sign an arbitrary JSON payload (e.g. OAuth `state`) with the same HMAC. */
 export async function signPayload<T>(payload: T, signingKey: string): Promise<string> {
 	const data = b64url(

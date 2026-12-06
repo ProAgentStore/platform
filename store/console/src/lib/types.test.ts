@@ -24,6 +24,8 @@ import type { BrowserArtifactListResponse, BrowserArtifactView } from "./runRepl
 import type { BrowserArtifactListResponse as WorkerBrowserArtifactListResponse, BrowserArtifactView as WorkerBrowserArtifactView } from "../../../../workers/api/src/agent-types";
 import type { ActionsRecoveryResponse as WorkerActionsRecoveryResponse } from "../../../../workers/api/src/lib/actions-runner-recovery-types";
 import type { ActionsRecoveryResponse } from "./actionsRunnerStatus";
+import type { AppGrantsResponse } from "./appGrants";
+import type { AppGrantsResponse as WorkerAppGrantsResponse } from "../../../../workers/api/src/lib/app-grant-types";
 
 /**
  * The console's API-response types, checked against the Worker declarations they copy (#617).
@@ -66,6 +68,7 @@ const _handoffViewHasNoInventedFields: Extra<ApplicationHandoffResponse["handoff
 const _websiteGrantsHaveNoInventedFields: Extra<WebsiteGrantsResponse, WorkerWebsiteGrantsResponse> extends never ? true : never = true;
 const _websiteDecisionsHaveNoInventedFields: Extra<WebsiteGrantsResponse["decisions"][number], WorkerWebsiteGrantsResponse["decisions"][number]> extends never ? true : never = true;
 
+const _appGrantsHaveNoInventedFields: Extra<AppGrantsResponse["grants"][number], WorkerAppGrantsResponse["grants"][number]> extends never ? true : never = true;
 const _actionsRecoveryHasNoInventedFields: Extra<ActionsRecoveryResponse, WorkerActionsRecoveryResponse> extends never ? true : never = true;
 const _actionsRecoveryReceiptHasNoInventedFields: Extra<ActionsRecoveryResponse["recovery"], WorkerActionsRecoveryResponse["recovery"]> extends never ? true : never = true;
 

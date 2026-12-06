@@ -19516,6 +19516,79 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /v1/app-grants/eligible-instances:
+    get:
+      summary: Instances an outside app's web.extract grant may be made on
+      description: The owner's active instances with no connector attached (no file-connector grant, write consent, MCP consent, HTTP credential binding or vault login). Read by the consent screen on the MCP worker, on the owner's own session. (#1752)
+      operationId: listAppGrantEligibleInstances
+      tags: [Instances]
+      responses:
+        "200":
+          description: The eligible instances
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  instances: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/app-grants:
+    post:
+      summary: Record the owner's consent for an outside app on one instance
+      description: Called by the consent screen after the owner picks the instance. Refused with 422 unless the instance is the owner's, active and has no connector attached. The grant carries the fixed daily cap (50). Recording it grants nothing until the OAuth tokens are issued. (#1752)
+      operationId: createAppGrant
+      tags: [Instances]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instance_id, app]
+              properties:
+                instance_id: { type: string }
+                app: { type: string, description: The FreeAppStore app id, lowercase letters, digits and hyphens }
+                app_name: { type: string, description: Display name for the consent and the console; never used to decide anything }
+      responses:
+        "201": { description: The grant, content: { application/json: { schema: { type: object, properties: { id: { type: string }, instanceId: { type: string }, app: { type: string }, appName: { type: string }, dailyCap: { type: integer } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { description: The instance cannot be used for a grant }
+
+  /v1/instances/{instanceId}/app-grants:
+    get:
+      summary: Outside apps allowed to run web lookups on this instance
+      description: The live grants (not revoked, and not withdrawn by the app at the OAuth provider), for the console's Permissions & Connections. Ids and display names only; never a token. (#1752)
+      operationId: listInstanceAppGrants
+      tags: [Instances]
+      parameters: [{ $ref: "#/components/parameters/InstanceId" }]
+      responses:
+        "200":
+          description: The grants
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grants: { type: array, items: { type: object, properties: { id: { type: string }, app: { type: string }, appName: { type: string }, dailyCap: { type: integer }, createdAt: { type: string }, lastUsedAt: { type: string, nullable: true } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/instances/{instanceId}/app-grants/{grantId}:
+    delete:
+      summary: Revoke an outside app's grant
+      description: Immediate. The grant row is marked revoked and the OAuth provider's grant record is deleted, so the app's refresh token stops working and its next call is refused with 403 grant_revoked. Audited. (#1752)
+      operationId: revokeInstanceAppGrant
+      tags: [Instances]
+      parameters:
+        - { $ref: "#/components/parameters/InstanceId" }
+        - { name: grantId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /v1/instances/{instanceId}/release-notes:
     get:
       summary: Who receives this instance's release notes

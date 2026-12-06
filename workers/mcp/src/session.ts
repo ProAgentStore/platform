@@ -86,3 +86,22 @@ export async function signMcpSession(claims: Pick<McpSessionPayload, "uid" | "ro
 	const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(signingKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 	return `${data}.${b64url(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data)))}`;
 }
+
+/**
+ * The token an outside app's grant presents to the PAGS API (#1752). Same format as the API's `signAppGrantToken` (a copy: this worker cannot import the API):
+ * a `typ`-pinned payload, so it is never a session, accepted only by the API's app-grant gate. The grant row, not this token, decides whether it still works.
+ */
+export interface AppGrantTokenClaims {
+	gid: string;
+	uid: string;
+	instanceId: string;
+	/** `fas:<appId>`. */
+	app: string;
+}
+
+export async function signAppGrantToken(claims: AppGrantTokenClaims, signingKey: string, ttlSeconds: number): Promise<string> {
+	const payload = { typ: "app-grant", ...claims, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+	const data = b64url(new TextEncoder().encode(JSON.stringify(payload)).buffer as ArrayBuffer);
+	const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(signingKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+	return `${data}.${b64url(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data)))}`;
+}

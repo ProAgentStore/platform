@@ -16,6 +16,8 @@ zone_name = "proagentstore.online"
 # Secrets:
 #   SESSION_SIGNING_KEY — must match the PAGS API worker session key.
 #   GITHUB_TOKEN — org-level PAT for repo scaffold/read/write tools.
+#   FAS_OAUTH_CLIENT_SECRET — the FreeAppStore backend's OAuth client secret (#1752, docs/app-grants.md). Stored with `ops`; the worker registers the
+#     `freeappstore-backend` client from it. Without it the outside-app grant flow answers invalid_client.
 
 [[kv_namespaces]]
 binding = "OAUTH_KV"

@@ -14,6 +14,7 @@ import { AUDIT_WINDOW_ARGS, auditWindow } from "./instance-tools/shared.js";
 import { registerStorageTools } from "./storage-tools.js";
 import { withOauthDiscovery } from "./oauth-discovery.js";
 import { loginHandler } from "./oauth-provider.js";
+import { APP_GRANT_SCOPE, splitByGrantKind, withFasClient } from "./oauth-app-grant.js";
 import { isUnknownOutcome } from "./async-outcome.js";
 import { currentCallCorrelation } from "./call-context.js";
 import { keepSseAlive } from "./sse-keepalive.js";
@@ -1083,25 +1084,26 @@ type ProviderEnv = Env & { OAUTH_PROVIDER: OAuthHelpers };
  * Token storage uses the `OAUTH_KV` binding (already configured).
  */
 // Wrapped so every request is a `gateway` latency sample and carries `X-Trace-Id` (#198).
-export default withRequestTiming(withOauthDiscovery(withProviderEnv(new OAuthProvider<ProviderEnv>({
-	apiRoute: "/mcp",
+export default withRequestTiming(withOauthDiscovery(withFasClient(withProviderEnv(new OAuthProvider<ProviderEnv>({
+	// `/v1/instances/` and `/v1/app-grants/` are the outside-app grant surface (#1752): tokens issued to the FreeAppStore backend reach only that, and never `/mcp`; MCP tokens never reach it.
+	apiRoute: ["/mcp", "/v1/instances/", "/v1/app-grants/"],
 	// `/mcp/i/<instanceId>` (#783) and `/mcp/t/<agentSlug>` (#771) reach the same transport, pinned via `ctx.props`.
 	// Every SSE stream it answers is pinged while open, so a long tool call or an idle GET stream is
 	// never a silent connection for something in between to cut (#1038, `sse-keepalive.ts`).
-	apiHandler: keepSseAlive(withPinnedType(withPinnedInstance(PagsMcp.serve("/mcp") as ExportedHandler<ProviderEnv> & {
+	apiHandler: splitByGrantKind(keepSseAlive(withPinnedType(withPinnedInstance(PagsMcp.serve("/mcp") as ExportedHandler<ProviderEnv> & {
 		fetch: NonNullable<ExportedHandler<ProviderEnv>["fetch"]>;
 	}))) as ExportedHandler<ProviderEnv> & {
 		fetch: NonNullable<ExportedHandler<ProviderEnv>["fetch"]>;
-	},
+	}) as ExportedHandler<ProviderEnv> & { fetch: NonNullable<ExportedHandler<ProviderEnv>["fetch"]> },
 	defaultHandler: loginHandler as ExportedHandler<ProviderEnv>,
 	authorizeEndpoint: "/authorize",
 	tokenEndpoint: "/token",
 	clientRegistrationEndpoint: "/register",
-	scopesSupported: [...MCP_SCOPES],
+	scopesSupported: [...MCP_SCOPES, APP_GRANT_SCOPE],
 	// OAuth 2.1: only S256 PKCE, matching the previous hand-rolled server.
 	allowPlainPKCE: false,
 	// Short access tokens (#1749): one hour. Staying connected is the grant's renewal window — the owner's 30/90/180 days, 90 by default — renewed with
 	// rotating, client-bound refresh tokens, so no bearer token lives for days (supersedes #1353's 30-day access token). `mcpTokenExchange` sets each
 	// grant's own refresh lifetime from the retention chosen at authorization and re-mints the session embedded in every token (`oauth-retention.ts`).
 	...MCP_TOKEN_OPTIONS,
-}))));
+})))));

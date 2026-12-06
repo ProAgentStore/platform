@@ -9,6 +9,8 @@ import { MCP_TOOL_COUNT } from "./tool-count.js";
 import { PLATFORM_GUIDE } from "./platform-guide.js";
 import { SERVER_INSTRUCTIONS } from "./tool-metadata.js";
 import { redirectWithIssuer } from "./oauth-discovery.js";
+import { CONSENT_STYLE, escapeHtml, readCookie } from "./oauth-page.js";
+import { authorizeAppGrant, isAppGrantRequest, offerInstances, pickInstance, wantsAppGrant } from "./oauth-app-grant.js";
 import { MCP_SERVER_VERSION } from "./server-version.js";
 
 type AuthProvider = "github" | "google";
@@ -47,6 +49,9 @@ export const loginHandler: ExportedHandler<LoginEnv> = {
 
 		if (path === "/authorize" && request.method === "GET") {
 			return authorize(request, env);
+		}
+		if (path === "/authorize/pick" && request.method === "POST") {
+			return pickInstance(request, env, issuer);
 		}
 		if (path === "/authorize/continue" && request.method === "GET") {
 			return continueAuthorize(request, env, issuer);
@@ -170,20 +175,6 @@ function wrongEndpoint(issuer: string): Response {
 const ROOT_TEXT =
 	"ProAgentStore MCP Server\n\nConnect: npx mcp-remote https://mcp.proagentstore.online/mcp\n\nUse chat_with_agent for public trial previews. Use subscribe_agent, my_instances, add_instance_knowledge, and chat_with_instance for text private instances. Use list_instance_triggers, create_instance_trigger, run_instance_trigger, list_instance_trigger_events, and delete_instance_trigger for webhooks, crons, and connector syncs. Use register_instance_runtime, run_instance_task, approve_instance_task, cancel_instance_task, and instance_task_events for browser-capable private instances.\n\nSafety: OAuth scopes are read/write/runtime/destructive. Mutating tools support dry_run where useful. Destructive and repository overwrite tools require exact confirm values. Use mcp_audit_log to inspect recent MCP events.\n\nTools include: list_agents, my_agents, my_instances, subscribe_agent, chat_with_instance, trigger management, register/manage instance runtimes, run/approve/cancel instance tasks, scaffold_agent, create_agent, update_agent, get/update agent board config, list/read/write agent files, add/list knowledge, analytics, deploy status, MCP audit log, platform guide, SDK reference.";
 
-function escapeHtml(value: string): string {
-	return value.replace(
-		/[&<>"']/g,
-		(ch) =>
-			({
-				"&": "&amp;",
-				"<": "&lt;",
-				">": "&gt;",
-				'"': "&quot;",
-				"'": "&#39;",
-			})[ch] || ch,
-	);
-}
-
 function startEndpointFor(authStart: string, provider: AuthProvider): string {
 	const base = authStart.replace(/\/(?:github|google)\/start$/, "");
 	if (base === authStart) return authStart;
@@ -204,6 +195,9 @@ async function authorize(request: Request, env: LoginEnv): Promise<Response> {
 			status: 400,
 		});
 	}
+
+	// A request from the FreeAppStore backend, or for the app-grant scope, is never an MCP connection: it has its own consent (#1752).
+	if (wantsAppGrant(authReq)) return authorizeAppGrant(request, env, authReq);
 
 	// PKCE (S256) is mandatory. The library only runs PKCE verification when a
 	// code_challenge is present, so a client sending code_challenge_method with no
@@ -232,18 +226,7 @@ async function authorize(request: Request, env: LoginEnv): Promise<Response> {
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Connect ProAgentStore MCP</title>
   <style>
-    body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#f8fafc;color:#111827}
-    main{max-width:440px;padding:32px;border:1px solid #e5e7eb;border-radius:12px;background:white;box-shadow:0 12px 32px rgba(15,23,42,.08)}
-    h1{font-size:22px;margin:0 0 12px}
-    p{line-height:1.5;margin:0 0 20px;color:#374151}
-    .actions{display:flex;flex-direction:column;gap:12px}
-    a{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:700;border:1px solid transparent}
-    a.github,button.github{background:#111827;color:white}
-    a.google,button.google{background:white;color:#111827;border-color:#d1d5db}
-    button{font:inherit;display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:8px;font-weight:700;border:1px solid transparent;cursor:pointer}
-    label{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:14px}
-    select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #d1d5db}
-    .note{font-size:13px;margin:0;color:#4b5563}
+${CONSENT_STYLE}
   </style>
 </head>
 <body>
@@ -278,17 +261,6 @@ async function authorize(request: Request, env: LoginEnv): Promise<Response> {
 			},
 		},
 	);
-}
-
-/** Read a single cookie value from the request's Cookie header. */
-function readCookie(request: Request, name: string): string | null {
-	const header = request.headers.get("Cookie");
-	if (!header) return null;
-	for (const part of header.split(/;\s*/)) {
-		const eq = part.indexOf("=");
-		if (eq > 0 && part.slice(0, eq) === name) return part.slice(eq + 1);
-	}
-	return null;
 }
 
 /** Redirect the user to the platform login start endpoint for the chosen provider. */
@@ -419,6 +391,8 @@ async function oauthCallback(
 	}
 
 	const authReq = JSON.parse(reqRaw) as AuthRequest;
+	// An app grant (#1752) is not finished by signing in: the owner still chooses the agent, and nothing is granted until they do.
+	if (isAppGrantRequest(authReq)) return offerInstances(env, nonce, authReq, session);
 	const scopes = parseScopes(authReq.scope);
 	const subject = env.SESSION_SIGNING_KEY
 		? (await verifyMcpSession(session, env.SESSION_SIGNING_KEY))?.uid

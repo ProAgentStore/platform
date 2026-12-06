@@ -36,11 +36,11 @@ await import("./index.js");
 const { loginHandler } = await import("./oauth-provider.js");
 
 describe("OAuthProvider wiring", () => {
-	it("protects only the /mcp API route with the MCP transport handler", () => {
+	it("protects only /mcp (the MCP transport) and /v1/instances/, /v1/app-grants/ (an outside app's grant, #1752)", () => {
 		const options = captured.options;
 		expect(options).toBeDefined();
-		expect(options?.apiRoute).toBe("/mcp");
-		// apiHandler is the MCP transport returned by PagsMcp.serve("/mcp").
+		expect(options?.apiRoute).toEqual(["/mcp", "/v1/instances/", "/v1/app-grants/"]);
+		// apiHandler routes each to its handler: the MCP transport returned by PagsMcp.serve("/mcp"), or the grant proxy.
 		expect(typeof (options?.apiHandler as { fetch?: unknown })?.fetch).toBe(
 			"function",
 		);
@@ -57,12 +57,13 @@ describe("OAuthProvider wiring", () => {
 		expect(options?.clientRegistrationEndpoint).toBe("/register");
 	});
 
-	it("advertises the MCP safety scopes", () => {
+	it("advertises the MCP safety scopes, and the one an outside app's grant asks for", () => {
 		expect(captured.options?.scopesSupported).toEqual([
 			"read",
 			"write",
 			"runtime",
 			"destructive",
+			"web.extract",
 		]);
 	});
 

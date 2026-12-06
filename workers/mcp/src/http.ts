@@ -14,6 +14,8 @@ export type McpEnv = {
 	MCP_READ_ONLY?: string;
 	OAUTH_KV?: KVNamespace;
 	SESSION_SIGNING_KEY?: string;
+	/** The FreeAppStore backend's OAuth client secret (#1752): a worker secret, stored with `ops put`. Without it the app-grant flow answers invalid_client. */
+	FAS_OAUTH_CLIENT_SECRET?: string;
 };
 
 export type TextResult = { content: { type: "text"; text: string }[] };
