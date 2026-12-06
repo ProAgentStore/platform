@@ -1709,6 +1709,21 @@ describe("tool annotations", () => {
 // `init()` and call a captured tool through the wrapper the pipeline installed. A test on the
 // recorder alone (`recent-instances.test.ts`) cannot show that a call reaches it.
 
+describe("the session a call authenticates with follows the renewed grant (#1749)", () => {
+	it("uses the props the library last handed over, not the ones the session started with", async () => {
+		const h = await setup({ authToken: "session-at-connect" });
+		await h.tools.get("my_instances")!.handler({});
+		// The client renewed its access token mid-session: the library calls `updateProps` with the new grant props, which carry a new embedded session.
+		// biome-ignore lint/suspicious/noExplicitAny: the mocked base exposes props as plain data
+		(h.inst as any).props = { ...(h.inst as any).props, authToken: "session-after-renewal" };
+		h.fetchStub.calls.length = 0;
+		await h.tools.get("my_instances")!.handler({});
+		const apiCalls = h.fetchStub.calls.filter((c) => new URL(c.url).pathname.startsWith("/v1/"));
+		expect(apiCalls.length).toBeGreaterThan(0);
+		for (const c of apiCalls) expect(c.headers.get("Authorization")).toBe("Bearer session-after-renewal");
+	});
+});
+
 describe("the registration pipeline records which instance a call touched (#787)", () => {
 	const touches = (h: Awaited<ReturnType<typeof setup>>) =>
 		[...h.auditStore.entries()].filter(([k]) => k.startsWith("recent:")).map(([k, v]) => [k, JSON.parse(v) as Record<string, unknown>] as const);

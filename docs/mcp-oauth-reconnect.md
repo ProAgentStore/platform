@@ -6,7 +6,7 @@ four layers; each owns different failures, and only one of them is ours to see.
 | Layer | Owns | How to tell |
 |---|---|---|
 | 1. Consent and sign-in (`mcp.proagentstore.online/authorize`, `/authorize/continue`) | the 10-minute authorization request and the browser-binding cookie | `/oauth/callback` answers 400 "invalid or expired nonce" or "not bound to this browser" |
-| 2. PAGS code exchange (`POST /v1/auth/mcp/exchange`, `/v1/auth/me`) | the one-time sign-in code and the 30-day PAGS session | `/oauth/callback` answers 400 "invalid or expired code" or "invalid session" |
+| 2. PAGS code exchange (`POST /v1/auth/mcp/exchange`, `/v1/auth/me`) | the one-time sign-in code and the PAGS session it returns (the grant then carries a short session minted from it, #1749) | `/oauth/callback` answers 400 "invalid or expired code" or "invalid session" |
 | 3. Token endpoint (`/token`, `@cloudflare/workers-oauth-provider`) | the authorization code → access/refresh token, the stored grant props | the host reports Connected only after this succeeds; a failure shows as a 4xx on `/token` |
 | 4. The host (ChatGPT's callback, token storage, tool session) | whether the host keeps and sends the token | the worker sees **no** `/mcp` request at all, or sees one with no/stale bearer |
 

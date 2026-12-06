@@ -183,9 +183,18 @@ describe("loginHandler /authorize", () => {
 		const html = await res.text();
 		expect(html).toContain("Connect ProAgentStore MCP");
 		expect(html).toContain("Codex wants to use ProAgentStore MCP tools");
-		expect(html).toContain("/authorize/continue?nonce=");
-		expect(html).toContain("provider=github");
-		expect(html).toContain("provider=google");
+		expect(html).toContain('action="/authorize/continue"');
+		expect(html).toContain('name="provider" value="github"');
+		expect(html).toContain('name="provider" value="google"');
+	});
+
+	it("offers 30, 90 and 180 days, with 90 selected, and says the client renews by itself (#1749)", async () => {
+		const res = await run(makeEnv({ OAUTH_KV: makeKv() }), "https://mcp.proagentstore.online/authorize?response_type=code&client_id=client-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A9876%2Fcallback&code_challenge=abc&code_challenge_method=S256");
+		const html = await res.text();
+		expect(html).toContain('<select name="retention">');
+		expect([...html.matchAll(/<option value="(\d+)"( selected)?>/g)].map((m) => [m[1], Boolean(m[2])])).toEqual([["30", false], ["90", true], ["180", false]]);
+		expect(html).toContain("renews this connection by itself");
+		expect(html).not.toMatch(/never expires|forever|unlimited/i);
 	});
 
 	it("stashes the parsed auth request under the consent nonce", async () => {
@@ -295,6 +304,46 @@ describe("loginHandler /authorize/continue", () => {
 		);
 		expect(res.status).toBe(400);
 		await expect(res.text()).resolves.toContain("invalid or expired nonce");
+	});
+});
+
+describe("the retention choice (#1749)", () => {
+	const callback = async (retention: string | null, extraQuery = "") => {
+		const kv = makeKv({ "authreq:nonce-r": JSON.stringify({ ...DEFAULT_AUTH_REQ, scope: ["read"] }) });
+		if (retention !== null) await kv.put("authret:nonce-r", retention);
+		const completeAuthorization = vi.fn(async (_o: CompleteAuthorizationOptions) => ({ redirectTo: "http://127.0.0.1:9876/callback?code=xyz&state=" }));
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const u = String(input instanceof Request ? input.url : input);
+			return u.includes("/v1/auth/mcp/exchange") ? new Response(JSON.stringify({ session: "pags-session" }), { status: 200 }) : new Response("{}", { status: 200 });
+		});
+		await run(makeEnv({ OAUTH_KV: kv }, { completeAuthorization }), `https://mcp.proagentstore.online/oauth/callback?nonce=nonce-r&code=c${extraQuery}`, { headers: { Cookie: "pags_authnonce=nonce-r" } });
+		fetchSpy.mockRestore();
+		return { props: completeAuthorization.mock.calls[0][0].props as { retentionDays?: number }, kv };
+	};
+
+	it("continue stores the chosen retention server-side under the flow's nonce, for the same ten minutes", async () => {
+		const puts: Array<[string, string, unknown]> = [];
+		const kv = { get: async () => JSON.stringify(DEFAULT_AUTH_REQ), put: async (k: string, v: string, o: unknown) => void puts.push([k, v, o]), delete: async () => undefined } as unknown as KVNamespace;
+		await run(makeEnv({ OAUTH_KV: kv }), "https://mcp.proagentstore.online/authorize/continue?nonce=nonce-r&provider=github&retention=180");
+		expect(puts).toEqual([["authret:nonce-r", "180", { expirationTtl: 600 }]]);
+	});
+
+	it.each([["30", 30], ["90", 90], ["180", 180]])("the %s-day choice reaches the grant as retentionDays %i", async (chosen, days) => {
+		expect((await callback(chosen)).props.retentionDays).toBe(days);
+	});
+
+	it("no choice, an unrecognised one, or a longer one than offered is 90 days — never longer", async () => {
+		for (const v of [null, "", "abc", "365", "181", "0", "-30", "30.5", "9999999"]) expect((await callback(v)).props.retentionDays).toBe(90);
+	});
+
+	it("a retention smuggled in the callback URL is ignored: only the stored choice counts", async () => {
+		expect((await callback("30", "&retention=180")).props.retentionDays).toBe(30);
+		expect((await callback(null, "&retention=180")).props.retentionDays).toBe(90);
+	});
+
+	it("the stored choice is single-use, like the sign-in request", async () => {
+		const { kv } = await callback("180");
+		await expect(kv.get("authret:nonce-r")).resolves.toBeNull();
 	});
 });
 

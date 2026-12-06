@@ -66,9 +66,11 @@ describe("OAuthProvider wiring", () => {
 		]);
 	});
 
-	it("enforces OAuth 2.1 S256-only PKCE and the 30-day access-token lifetime", () => {
+	it("enforces OAuth 2.1 S256-only PKCE, a one-hour access token and a 90-day default renewal window (#1749)", () => {
 		expect(captured.options?.allowPlainPKCE).toBe(false);
-		expect(captured.options?.accessTokenTTL).toBe(30 * 86_400);
+		expect(captured.options?.accessTokenTTL).toBe(3600);
+		expect(captured.options?.refreshTokenTTL).toBe(90 * 86_400);
+		expect(typeof captured.options?.tokenExchangeCallback).toBe("function");
 	});
 });
 

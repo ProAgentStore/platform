@@ -1,3 +1,5 @@
+import { withProviderEnv } from "./oauth-retention.js";
+import { MCP_TOKEN_OPTIONS } from "./oauth-token-exchange.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import type { Connection, ConnectionContext } from "agents";
@@ -90,7 +92,14 @@ const USER_GROUPS_RETRY_MS = 200;
 
 export class PagsMcp extends McpAgent<Env, unknown, Props> {
 	server = new McpServer({ name: "ProAgentStore", version: MCP_SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
-	private userToken: string | null = null;
+	/**
+	 * The session this connection authenticates to the API with, read from the CURRENT props every time (#1749). The library hands the agent fresh props on
+	 * every request (`updateProps`), and each OAuth access token now carries its own short-lived session; a copy taken once at start would keep sending the
+	 * first one after the client has renewed, and fail about an hour in.
+	 */
+	private get userToken(): string | null {
+		return this.props?.authToken || null;
+	}
 	private scopes: string[] | null = null;
 	private subject: string | undefined;
 	private toolsRegistered = false;
@@ -241,7 +250,6 @@ export class PagsMcp extends McpAgent<Env, unknown, Props> {
 
 	async init() {
 		// Refresh per-request auth from props on every start.
-		this.userToken = this.props?.authToken || null;
 		this.scopes = this.props?.mcpScopes || null;
 		this.subject = this.props?.mcpSubject;
 
@@ -1075,7 +1083,7 @@ type ProviderEnv = Env & { OAUTH_PROVIDER: OAuthHelpers };
  * Token storage uses the `OAUTH_KV` binding (already configured).
  */
 // Wrapped so every request is a `gateway` latency sample and carries `X-Trace-Id` (#198).
-export default withRequestTiming(withOauthDiscovery(new OAuthProvider<ProviderEnv>({
+export default withRequestTiming(withOauthDiscovery(withProviderEnv(new OAuthProvider<ProviderEnv>({
 	apiRoute: "/mcp",
 	// `/mcp/i/<instanceId>` (#783) and `/mcp/t/<agentSlug>` (#771) reach the same transport, pinned via `ctx.props`.
 	// Every SSE stream it answers is pinged while open, so a long tool call or an idle GET stream is
@@ -1092,6 +1100,8 @@ export default withRequestTiming(withOauthDiscovery(new OAuthProvider<ProviderEn
 	scopesSupported: [...MCP_SCOPES],
 	// OAuth 2.1: only S256 PKCE, matching the previous hand-rolled server.
 	allowPlainPKCE: false,
-	// Avoid daily browser re-authentication while retaining an OAuth-bound credential.
-	accessTokenTTL: 30 * 86_400,
-})));
+	// Short access tokens (#1749): one hour. Staying connected is the grant's renewal window — the owner's 30/90/180 days, 90 by default — renewed with
+	// rotating, client-bound refresh tokens, so no bearer token lives for days (supersedes #1353's 30-day access token). `mcpTokenExchange` sets each
+	// grant's own refresh lifetime from the retention chosen at authorization and re-mints the session embedded in every token (`oauth-retention.ts`).
+	...MCP_TOKEN_OPTIONS,
+}))));

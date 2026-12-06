@@ -1,3 +1,4 @@
+import { parseRetentionDays, renewClientRegistration } from "./oauth-retention.js";
 import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { serverInfo } from "./tools/server-info.js";
 import { probeHealth, renderStatusHtml } from "./health.js";
@@ -219,15 +220,6 @@ async function authorize(request: Request, env: LoginEnv): Promise<Response> {
 		expirationTtl: 600,
 	});
 
-	const continueWith = (provider: AuthProvider): string => {
-		const continueUrl = new URL(
-			"/authorize/continue",
-			`${new URL(request.url).protocol}//${new URL(request.url).host}`,
-		);
-		continueUrl.searchParams.set("nonce", nonce);
-		continueUrl.searchParams.set("provider", provider);
-		return escapeHtml(continueUrl.toString());
-	};
 	const clientName = client?.clientName
 		? escapeHtml(client.clientName)
 		: "your MCP client";
@@ -246,18 +238,31 @@ async function authorize(request: Request, env: LoginEnv): Promise<Response> {
     p{line-height:1.5;margin:0 0 20px;color:#374151}
     .actions{display:flex;flex-direction:column;gap:12px}
     a{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:700;border:1px solid transparent}
-    a.github{background:#111827;color:white}
-    a.google{background:white;color:#111827;border-color:#d1d5db}
+    a.github,button.github{background:#111827;color:white}
+    a.google,button.google{background:white;color:#111827;border-color:#d1d5db}
+    button{font:inherit;display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:8px;font-weight:700;border:1px solid transparent;cursor:pointer}
+    label{display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:14px}
+    select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #d1d5db}
+    .note{font-size:13px;margin:0;color:#4b5563}
   </style>
 </head>
 <body>
   <main>
     <h1>Connect ProAgentStore MCP</h1>
     <p>${clientName} wants to use ProAgentStore MCP tools as your account.</p>
-    <div class="actions">
-      <a class="github" href="${continueWith("github")}" autofocus>Continue with GitHub</a>
-      <a class="google" href="${continueWith("google")}">Continue with Google</a>
-    </div>
+    <form class="actions" method="get" action="/authorize/continue">
+      <input type="hidden" name="nonce" value="${escapeHtml(nonce)}">
+      <label>Stay connected for
+        <select name="retention">
+          <option value="30">30 days</option>
+          <option value="90" selected>90 days</option>
+          <option value="180">180 days</option>
+        </select>
+      </label>
+      <p class="note">${clientName} renews this connection by itself, so you are not asked to sign in again before then. After it ends you reconnect once. Access stays limited to the permissions you approve.</p>
+      <button class="github" type="submit" name="provider" value="github" autofocus>Continue with GitHub</button>
+      <button class="google" type="submit" name="provider" value="google">Continue with Google</button>
+    </form>
   </main>
 </body>
 </html>`,
@@ -297,6 +302,10 @@ async function continueAuthorize(
 	if (!nonce) return new Response("missing nonce", { status: 400 });
 	const reqRaw = await env.OAUTH_KV?.get(`authreq:${nonce}`);
 	if (!reqRaw) return new Response("invalid or expired nonce", { status: 400 });
+
+	// The owner's retention choice (#1749), kept server-side under the flow's own nonce so the callback cannot be steered to a longer one by editing its URL.
+	// Same 10-minute window as the sign-in request itself; an absent or unrecognised value is the default, never a longer one.
+	await env.OAUTH_KV?.put(`authret:${nonce}`, String(parseRetentionDays(url.searchParams.get("retention"))), { expirationTtl: 600 });
 
 	const provider: AuthProvider =
 		url.searchParams.get("provider") === "google" ? "google" : "github";
@@ -389,6 +398,8 @@ async function oauthCallback(
 	const reqRaw = await env.OAUTH_KV?.get(`authreq:${nonce}`);
 	if (!reqRaw) return flowFailure("callback", nonce, 400, "invalid or expired nonce", "The sign-in took longer than 10 minutes or was already used. Start the connection again from your client.");
 	await env.OAUTH_KV?.delete(`authreq:${nonce}`);
+	const retentionDays = parseRetentionDays(await env.OAUTH_KV?.get(`authret:${nonce}`));
+	await env.OAUTH_KV?.delete(`authret:${nonce}`);
 
 	// Exchange the one-time code for the session — POST, server-to-server. The token exists only
 	// in this response body, never a URL. Single-use + 60s TTL, enforced by the API.
@@ -413,6 +424,9 @@ async function oauthCallback(
 		? (await verifyMcpSession(session, env.SESSION_SIGNING_KEY))?.uid
 		: undefined;
 
+	// The client this authorization is for stays registered at least as long as the grant it is about to get (#1749).
+	await renewClientRegistration(env.OAUTH_PROVIDER as never, authReq.clientId);
+
 	const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
 		request: authReq,
 		// CF tokens/codes are `userId:grantId:secret`, so the userId must be
@@ -425,6 +439,8 @@ async function oauthCallback(
 			authToken: session,
 			mcpScopes: scopes,
 			mcpSubject: subject,
+			// How long this authorization may keep renewing (#1749): applied by `mcpTokenExchange` at the code exchange.
+			retentionDays,
 		},
 	});
 

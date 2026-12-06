@@ -137,3 +137,31 @@ describe("session", () => {
 		expect(payload.exp - payload.iat).toBe(3600);
 	});
 });
+
+/**
+ * #1749: the MCP worker re-mints the PAGS session embedded in every OAuth token (`workers/mcp/src/session.ts` `signMcpSession`), because it cannot import this
+ * module. These tests build a token the way that copy does — `base64url(JSON{uid, roles, iat, exp[, did]}).base64url(HMAC-SHA256)` — and hold THIS verifier to
+ * accepting it, so the two copies cannot drift apart unnoticed. If `verifySession`'s rules change, the MCP copy has to change with it.
+ */
+describe("a session minted by the MCP worker's copy of the signer", () => {
+	const b64url = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+	async function mint(claims: Record<string, unknown>, key = SECRET): Promise<string> {
+		const data = b64url(new TextEncoder().encode(JSON.stringify(claims)).buffer as ArrayBuffer);
+		const hmac = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+		return `${data}.${b64url(await crypto.subtle.sign("HMAC", hmac, new TextEncoder().encode(data)))}`;
+	}
+	const now = () => Math.floor(Date.now() / 1000);
+
+	it("is accepted, with the owner's identity, roles and device binding intact", async () => {
+		const p = await verifySession(await mint({ uid: "google:synthetic-1", roles: ["user", "admin"], iat: now(), exp: now() + 3900, did: "device-1" }), SECRET);
+		expect(p).toMatchObject({ uid: "google:synthetic-1", roles: ["user", "admin"], did: "device-1" });
+	});
+	it("is refused once its short lifetime ends, with a wrong key, or without roles", async () => {
+		expect(await verifySession(await mint({ uid: "u", roles: ["user"], iat: now() - 7200, exp: now() - 1 }), SECRET)).toBeNull();
+		expect(await verifySession(await mint({ uid: "u", roles: ["user"], iat: now(), exp: now() + 3600 }, "another-key"), SECRET)).toBeNull();
+		expect(await verifySession(await mint({ uid: "u", iat: now(), exp: now() + 3600 }), SECRET)).toBeNull();
+	});
+	it("a token typed as something else (relay, chat, connector state) is still not a session", async () => {
+		expect(await verifySession(await mint({ typ: "relay", uid: "u", roles: ["user"], exp: now() + 3600 }), SECRET)).toBeNull();
+	});
+});
