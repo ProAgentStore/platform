@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserContext } from "playwright";
 import { LocalRunner } from "./runner.js";
 import { WORKFLOW_DRIVEN_TASKS } from "./task-types.js";
-import { isPrivateAddress, publicWebUrlProblem, resolvesPrivate, setWebExtractGuard, WEB_EXTRACT_ALLOWED_TOOLS, webExtractToolRefusal } from "./web-extract-sandbox.js";
+import { isPrivateAddress, publicWebUrlProblem, resolvesPrivate, registerGuardProxy, setWebExtractGuard, WEB_EXTRACT_ALLOWED_TOOLS, webExtractToolRefusal } from "./web-extract-sandbox.js";
 
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async (host: string) => (host === "rebind.example.test" ? [{ address: "10.0.0.5", family: 4 }] : [{ address: "93.184.216.34", family: 4 }])) }));
 
@@ -31,15 +31,25 @@ describe("web.extract runner sandbox: network (#1751)", () => {
 		expect(await resolvesPrivate("example.com")).toBe(false);
 	});
 
+	it("fails closed when the context has no connection-time proxy", async () => {
+		const bare = { route: async () => undefined, pages: () => [], on: () => undefined } as unknown as BrowserContext;
+		await expect(setWebExtractGuard(bare, true)).rejects.toThrow(/no connection-time network guard/);
+		await expect(setWebExtractGuard(bare, false)).resolves.toBeUndefined();
+	});
+
 	it("aborts every request to a private host while armed (redirects and sub-resources included), allows public ones, and cancels downloads", async () => {
 		let handler: (route: unknown) => Promise<unknown> = async () => undefined;
 		const pageHandlers = new Map<string, (arg: unknown) => void>();
 		const page = { on: (event: string, fn: (arg: unknown) => void) => pageHandlers.set(event, fn) };
 		let onPage: (p: typeof page) => void = () => undefined;
 		const context = { route: async (_glob: string, fn: typeof handler) => { handler = fn; }, pages: () => [page], on: (_e: string, fn: typeof onPage) => { onPage = fn; } } as unknown as BrowserContext;
+		const armed: boolean[] = [];
+		registerGuardProxy(context, { arm: (on) => { armed.push(on); } });
 		const route = (url: string) => ({ request: () => ({ url: () => url }), abort: vi.fn(async () => undefined), continue: vi.fn(async () => undefined) });
 
-		await setWebExtractGuard(context, true);
+		const reported: string[] = [];
+		await setWebExtractGuard(context, true, (message) => reported.push(message));
+		expect(armed).toEqual([true]);
 		for (const url of ["http://127.0.0.1:8080/", "http://169.254.169.254/", "http://rebind.example.test/", "file:///etc/hosts", "ftp://example.com/"]) {
 			const r = route(url);
 			await handler(r);
@@ -51,6 +61,8 @@ describe("web.extract runner sandbox: network (#1751)", () => {
 			await handler(r);
 			expect(r.continue, url).toHaveBeenCalled();
 		}
+		expect(reported).toHaveLength(5); // every refusal is reported, for the run timeline
+		expect(reported[0]).toMatch(/127\.0\.0\.1:8080/);
 		const cancel = vi.fn(async () => undefined);
 		pageHandlers.get("download")?.({ cancel });
 		expect(cancel).toHaveBeenCalled();

@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { BrowserContext } from "playwright";
+import { GuardProxy } from "./web-extract-proxy.js";
+import { registerGuardProxy } from "./web-extract-sandbox.js";
 import { resolveRealChromeProfileDir, seedAgentBrowserProfiles, seedProfileCopy } from "./browser-profile.js";
 
 export const BROWSER_ENGINES = ["chrome", "msedge", "chromium", "firefox", "webkit"] as const;
@@ -81,6 +83,7 @@ export async function launchRunnerBrowser(options: BrowserLaunchOptions): Promis
 		let profileDir: string | undefined;
 		let context: BrowserContext | undefined;
 		let cleanup: (() => Promise<void>) | undefined;
+		let guardProxy: GuardProxy | undefined;
 		let profileSource: BrowserLaunchReceipt["profileSource"] = options.legacy || options.persistentDir ? "legacy-agent" : "managed";
 		try {
 			await ensureInstalled(engine);
@@ -102,22 +105,27 @@ export async function launchRunnerBrowser(options: BrowserLaunchOptions): Promis
 				} else profileDir = join(options.legacy.instanceDir, engine === "chrome" ? "chrome-profile" : "browser-profile");
 			} else profileDir = options.persistentDir ?? join(options.profileRoot, "profiles", engine, "persistent");
 			mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+			// #1753: a throwaway session sends all traffic through the connect-time guard (a pass-through until a web.extract run arms it).
+			if (options.profilePolicy === "ephemeral") guardProxy = await GuardProxy.start();
 			context = await playwright[browserType].launchPersistentContext(profileDir, {
 				headless: options.headless,
 				...(channel ? { channel } : {}),
 				acceptDownloads: true,
 				viewport: null,
+				...(guardProxy ? { proxy: { server: guardProxy.url } } : {}),
 				...(browserType === "chromium" ? { args: ["--disable-blink-features=AutomationControlled", "--start-maximized", "--window-size=1512,982", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] } : {}),
 			});
 			const receipt: BrowserLaunchReceipt = { engine, requestedEngine: options.engine ?? null, fallbackReason: launchErrorSummary(lastError), browserType, channel, version: context.browser()?.version() ?? "unknown", executable: engine === "chrome" || engine === "msedge" ? null : playwright[browserType].executablePath(), mode: options.headless ? "headless" : "headed", profilePolicy: options.profilePolicy, profileSource, profileId: createHash("sha256").update(profileDir).digest("hex"), transport: "playwright", launchedAt: new Date().toISOString(), active: true };
+			if (guardProxy) registerGuardProxy(context, guardProxy);
 			const ownedDir = profileDir;
 			const ownedContext = context;
-			context.on("close", () => { receipt.active = false; void cleanup?.(); });
+			context.on("close", () => { receipt.active = false; void guardProxy?.stop().catch(() => undefined); void cleanup?.(); });
 			let stopping: Promise<void> | undefined;
 			options.onLaunch?.(receipt);
-			return { context: ownedContext, profileDir: ownedDir, receipt, stop: () => stopping ??= (async () => { try { await ownedContext.close(); } finally { receipt.active = false; await cleanup?.(); } })() };
+			return { context: ownedContext, profileDir: ownedDir, receipt, stop: () => stopping ??= (async () => { try { await ownedContext.close(); } finally { receipt.active = false; await guardProxy?.stop().catch(() => undefined); await cleanup?.(); } })() };
 		} catch (error) {
 			await context?.close().catch(() => undefined);
+			await guardProxy?.stop().catch(() => undefined);
 			await cleanup?.();
 			lastError = error;
 			if (options.engine) throw new Error(`Could not launch selected ${engine} browser in ${options.headless ? "headless" : "headed"} mode. ${error instanceof Error ? error.message : String(error)}`);

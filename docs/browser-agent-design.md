@@ -279,7 +279,20 @@ http(s) URL on a public host (`checkPublicWebUrl`, the same guard as the server-
 a click only on an element the page's own snapshot calls a link. The runner repeats the rule at its tool boundary
 (`packages/browser-runner/src/web-extract-sandbox.ts`): only reading browser tools, links only, every request the
 page makes checked against private, loopback, link-local and metadata addresses (literal, and by DNS resolution),
-downloads cancelled. Nothing in the task's modules imports a tool, connector, MCP, memory, knowledge, credential or
+downloads cancelled.
+
+**Connect-time network guard (#1753).** The runner sits on the owner's home network, so a name check is not enough: a
+public name can be re-answered with `192.168.x.x` after it was checked (DNS rebinding), and a page can open a WebSocket,
+which route interception never sees. Every ephemeral browser session therefore sends all its traffic through a
+loopback-only forward proxy (`web-extract-proxy.ts`). The browser never resolves a name itself: the proxy resolves it
+once, refuses the connection if ANY returned address is private, loopback, link-local, CGNAT, metadata or IPv6
+ULA/mapped, and otherwise connects to the very address it checked. CONNECT tunnels (https, wss), plain http and `Upgrade`
+handshakes take the same path, so redirects, sub-resources, fetch/XHR and WebSockets are all covered. A proxy was
+chosen over route interception plus `route.fetch` because routing sees URLs rather than the connected IP and would
+re-implement the browser's network stack. The proxy only filters while a `web.extract` run has armed it; for any other
+task sharing the session it is a pass-through. Arming a context without the proxy fails closed. Each refusal is a
+`web_extract.blocked` event on the run's timeline. Known gap: WebKit on macOS does not send loopback through a proxy
+(the by-name route check still refuses literal loopback there). Nothing in the task's modules imports a tool, connector, MCP, memory, knowledge, credential or
 email path (`web-extract/sandbox.test.ts` pins this), and a test fails if a non-read action becomes reachable.
 
 **Profile.** Every dispatch of a `web.extract` run is sent with profile policy `ephemeral`, whatever the instance is

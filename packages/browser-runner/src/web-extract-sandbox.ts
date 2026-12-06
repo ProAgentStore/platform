@@ -100,18 +100,34 @@ export async function webExtractToolRefusal(name: string, args: Record<string, u
 	return null;
 }
 
-interface GuardState { on: boolean }
+/** What the sandbox needs of the connect-time proxy (web-extract-proxy.ts): arm it and say where refusals go. */
+export interface GuardProxyHandle { arm(on: boolean, report: (message: string, data: Record<string, unknown>) => void): void }
+const proxies = new WeakMap<BrowserContext, GuardProxyHandle>();
+/** Called where the browser is launched: this context sends every connection through the proxy. */
+export function registerGuardProxy(context: BrowserContext, proxy: GuardProxyHandle): void { proxies.set(context, proxy); }
+
+type Report = (message: string, data: Record<string, unknown>) => void;
+interface GuardState { on: boolean; report: Report }
 const guards = new WeakMap<BrowserContext, GuardState>();
 
 /**
  * Arm or disarm the network and download guard on a context. Installed once per context; `on` says
  * whether the task driving it right now is a `web.extract` run, so an ordinary task sharing the same
  * ephemeral session is not constrained by it.
+ *
+ * Two layers (#1753). The route below refuses what is wrong by name or literal address before it
+ * leaves, and records why. It cannot see the address the browser finally connects to, so every
+ * connection ALSO goes through the context's own proxy, which resolves the name once, checks that
+ * address and connects to it — DNS rebinding, redirects, sub-resources, fetch/XHR and WebSocket
+ * upgrades alike. A guarded run on a context with no such proxy fails closed.
  */
-export async function setWebExtractGuard(context: BrowserContext, on: boolean): Promise<void> {
+export async function setWebExtractGuard(context: BrowserContext, on: boolean, report: Report = () => undefined): Promise<void> {
+	const proxy = proxies.get(context);
+	if (on && !proxy) throw new Error("BLOCKED by the runner — this browser has no connection-time network guard, so a read-only lookup will not run in it.");
+	proxy?.arm(on, report);
 	let state = guards.get(context);
 	if (!state) {
-		const fresh: GuardState = { on };
+		const fresh: GuardState = { on, report };
 		state = fresh;
 		guards.set(context, fresh);
 		await context.route("**/*", async (route) => {
@@ -119,13 +135,17 @@ export async function setWebExtractGuard(context: BrowserContext, on: boolean): 
 			const request = route.request();
 			const url = request.url();
 			if (/^(?:data|blob|about):/i.test(url)) return route.continue();
-			let blocked = publicWebUrlProblem(url) !== null;
-			if (!blocked) blocked = await resolvesPrivate(new URL(url).hostname);
-			return blocked ? route.abort("blockedbyclient") : route.continue();
+			let problem = publicWebUrlProblem(url);
+			if (!problem && (await resolvesPrivate(new URL(url).hostname))) problem = "BLOCKED by the runner — this name resolves to a private address.";
+			if (!problem) return route.continue();
+			const target = new URL(url, "http://invalid.invalid").host || "a non-http(s) address";
+			fresh.report(`Blocked a request to ${target}: ${problem}`, { host: target, resourceType: request.resourceType?.() });
+			return route.abort("blockedbyclient");
 		});
 		const cancelDownloads = (page: Page) => { page.on("download", (download) => { if (fresh.on) void download.cancel().catch(() => undefined); }); };
 		context.pages().forEach(cancelDownloads);
 		context.on("page", cancelDownloads);
 	}
 	state.on = on;
+	state.report = report;
 }

@@ -1027,7 +1027,8 @@ export class LocalRunner {
 		if (on) this.requireWebExtractProfile();
 		else if (!this.webExtractGuardInstalled) return false; // an ordinary run never touches a context it was not asked to guard
 		this.webExtractGuardInstalled = true;
-		await setWebExtractGuard(page.context(), on);
+		const task = on && taskId ? this.store.getTask(taskId) : undefined;
+		await setWebExtractGuard(page.context(), on, (message, data) => { if (task) this.addTaskEvent(task, "web_extract.blocked", message, data); });
 		return on;
 	}
 
