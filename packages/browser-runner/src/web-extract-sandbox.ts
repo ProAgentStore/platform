@@ -89,6 +89,8 @@ type Probe = <T>(args: Record<string, unknown>) => Promise<T | null>;
 /** Why a tool call is refused for a `web.extract` run, or null. `internal` calls are the runner's own fixed probes. */
 export async function webExtractToolRefusal(name: string, args: Record<string, unknown>, probe: Probe, internal: boolean): Promise<string | null> {
 	if (internal && name === "browser_evaluate") return null;
+	// McpRuntime.selectPage's own tab-registry setup (#1761): list, then select. Never `new`/`close`, never the model.
+	if (internal && name === "browser_tabs" && (args.action === "list" || args.action === "select")) return null;
 	if (!WEB_EXTRACT_ALLOWED_TOOLS.has(name)) return "BLOCKED by the runner — a read-only lookup cannot use this browser tool.";
 	if (name === "browser_navigate") return publicWebUrlProblem(String(args.url ?? ""));
 	if (name === "browser_click") {

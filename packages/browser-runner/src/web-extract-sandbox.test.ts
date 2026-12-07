@@ -93,6 +93,14 @@ describe("web.extract runner sandbox: tools (#1751)", () => {
 		expect(await webExtractToolRefusal("browser_type", {}, noProbe, true)).toMatch(/BLOCKED/);
 	});
 
+	it("allows only the runner's own internal browser_tabs list/select (#1761)", async () => {
+		expect(await webExtractToolRefusal("browser_tabs", { action: "list" }, noProbe, true)).toBeNull();
+		expect(await webExtractToolRefusal("browser_tabs", { action: "select", index: 0 }, noProbe, true)).toBeNull();
+		for (const action of ["new", "close", "", undefined]) expect(await webExtractToolRefusal("browser_tabs", { action, index: 0 }, noProbe, true), String(action)).toMatch(/BLOCKED/);
+		expect(await webExtractToolRefusal("browser_tabs", {}, noProbe, true)).toMatch(/BLOCKED/);
+		for (const action of ["list", "select", "new", "close"]) expect(await webExtractToolRefusal("browser_tabs", { action, index: 0 }, noProbe, false), action).toMatch(/BLOCKED/);
+	});
+
 	it("navigation is public-only at the tool boundary", async () => {
 		expect(await webExtractToolRefusal("browser_navigate", { url: "http://127.0.0.1/" }, noProbe, false)).toMatch(/BLOCKED/);
 		expect(await webExtractToolRefusal("browser_navigate", { url: "https://example.com/" }, noProbe, false)).toBeNull();
