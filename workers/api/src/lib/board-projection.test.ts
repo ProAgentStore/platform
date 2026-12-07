@@ -70,6 +70,14 @@ describe("classifyCard: one pure function for every board", () => {
 		expect(human).toMatchObject({ lane: "blocked", needsYou: true, blocker: { nextOwner: "owner" } });
 		expect(classifyCard({ kind: "scan", status: "paused" })).toMatchObject({ lane: "blocked", needsYou: true });
 	});
+	it("a background-job wait is an explicit system wait: Blocked on the platform, not active work, not the owner's (#1745)", () => {
+		const c = classifyCard({ kind: "coding-session", status: "active", runStatus: "running", waitingReason: "background_job" });
+		expect(c).toMatchObject({ lane: "blocked", needsYou: false, waitingToResume: false, blocker: { nextOwner: "platform" } });
+		expect(c.blocker?.what).toMatch(/background job/i);
+		expect(c.lane).not.toBe("in_progress");
+		// a queued objective whose run is parked on a job reads the same, from the run's status
+		expect(classifyCard({ kind: "queued-objective", status: "started", runStatus: "running", waitingReason: "background_job" })).toMatchObject({ lane: "blocked", needsYou: false });
+	});
 	it("a terminal outcome is its own field, and Done holds all three", () => {
 		expect(classifyCard({ kind: "coding-session", status: "ended", runStatus: "completed" })).toMatchObject({ lane: "done", outcome: "succeeded" });
 		expect(classifyCard({ kind: "coding-session", status: "ended", runStatus: "failed" })).toMatchObject({ lane: "done", outcome: "failed" });
@@ -299,6 +307,15 @@ describe("Needs You is the owner inbox's own rule (#1640)", () => {
 		session("s1");
 		run("run-1", "s1", "running", { wait: "engine_limit" });
 		expect((await read())[0]).toMatchObject({ lane: "blocked", needsYou: false });
+		expect(await inboxIds()).toEqual([]);
+	});
+
+	it("a run parked on a background job is a system wait: Blocked, no Needs You, not in the inbox, never In Progress (#1745)", async () => {
+		session("s1");
+		run("run-1", "s1", "running", { wait: "background_job" });
+		const [c] = await read();
+		expect(c).toMatchObject({ lane: "blocked", needsYou: false, waitingToResume: false, blocker: { nextOwner: "platform" } });
+		expect(c.blocker?.what).toMatch(/background job/i);
 		expect(await inboxIds()).toEqual([]);
 	});
 });

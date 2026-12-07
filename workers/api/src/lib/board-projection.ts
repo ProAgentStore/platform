@@ -95,6 +95,9 @@ function parkedRun(f: CardFacts): CardClassification {
 			return blockedOn("Waiting for the engine's usage limit to reset", "platform");
 		case "runner_away":
 			return blockedOn("Its runner machine is away", "platform");
+		case "background_job":
+			// #1745: the run parked itself on a job it started (#1736). Nothing is wanted from the owner and no model turn is running: a system wait that ends by itself.
+			return blockedOn("Waiting for a background job it started; it resumes on its own when the job ends", "platform");
 		case "platform_interrupt":
 			return queued(); // waiting a turn: the platform paused it and will resume it
 		default:

@@ -25,6 +25,20 @@ const laneHtml = (html: string, lane: string) => {
 	return html.slice(start, next);
 };
 
+describe("a background-job wait (#1745)", () => {
+	it("renders as an explicit system wait in Blocked: named, next owner ProAgentStore, no Needs you, no action", () => {
+		const html = render([
+			card({ cardId: "csess-s1", kind: "coding-session", lane: "blocked", blocker: { what: "Waiting for a background job it started; it resumes on its own when the job ends", nextOwner: "platform" } }),
+		]);
+		const blocked = laneHtml(html, "blocked");
+		expect(blocked).toContain("Waiting for a background job it started");
+		expect(blocked).toContain("Next: ProAgentStore");
+		expect(blocked).not.toContain("badge-needs-you");
+		expect(blocked).not.toContain('data-testid="approve"');
+		expect(laneHtml(html, "in_progress")).not.toContain("csess-s1");
+	});
+});
+
 describe("the four lanes", () => {
 	it("are Queued, In Progress, Blocked and Done, in that order, with a count each", () => {
 		const html = render([]);

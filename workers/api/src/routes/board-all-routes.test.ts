@@ -74,6 +74,14 @@ describe("GET /v1/board/projection", () => {
 		expect(blocked).toMatchObject({ lane: "blocked", needsYou: true });
 	});
 
+	it("shows a background-job wait on the All Agents board as a system wait: Blocked, no Needs you, never In Progress (#1745)", async () => {
+		session("s-a3", "a2", "u1");
+		run("r-a3", "s-a3", "a2", "u1", "running", "background_job");
+		const body = (await (await get("u1")).json()) as Body;
+		const card = body.agents.flatMap((a) => a.cards).find((c) => c.cardId === "csess-s-a3");
+		expect(card).toMatchObject({ lane: "blocked", needsYou: false });
+	});
+
 	it("never shows another owner's agents or cards, and never leaks across owners", async () => {
 		const mine = (await (await get("u1")).json()) as Body;
 		expect(JSON.stringify(mine)).not.toMatch(/b1|s-b1|csess-s-b1/);
