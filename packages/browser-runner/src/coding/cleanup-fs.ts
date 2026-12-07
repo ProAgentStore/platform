@@ -296,8 +296,9 @@ export interface PruneResult {
  * Prune package caches and ignored build outputs under the runner's checkouts. Limited to those, on
  * purpose: never a source file, never a tracked path, never a checkout a live session is using.
  */
-export function pruneCaches(opts: { reposBaseDir: string; busyDirs: readonly string[]; home?: string; run?: (cmd: string, args: string[]) => boolean; git?: Git }): PruneResult {
+export function pruneCaches(opts: { reposBaseDir: string; busyDirs: readonly string[]; home?: string; run?: (cmd: string, args: string[]) => boolean; git?: Git; platform?: NodeJS.Platform }): PruneResult {
 	const home = opts.home ?? homedir();
+	const platform = opts.platform ?? process.platform;
 	const git = opts.git ?? realGit;
 	const run =
 		opts.run ??
@@ -314,7 +315,7 @@ export function pruneCaches(opts: { reposBaseDir: string; busyDirs: readonly str
 		if (run(cmd, [...args])) result.prunedCaches.push(name);
 	}
 	const derived = join(home, "Library", "Developer", "Xcode", "DerivedData");
-	if (process.platform === "darwin" && existsSync(derived)) {
+	if (platform === "darwin" && existsSync(derived)) {
 		try {
 			rmSync(derived, { recursive: true, force: true });
 			result.prunedCaches.push("Xcode DerivedData");

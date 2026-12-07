@@ -117,8 +117,9 @@ describe("post-run cleanup against real processes (#1265)", () => {
 
 	const started: Array<{ cleanup: CleanupManager; id: string }> = [];
 
+	// A HARSH manager must never prune the developer's real caches (#1747): it gets an owned home and a runner that executes nothing.
 	function manager(mode: "gentle" | "harsh"): CleanupManager {
-		const m = new CleanupManager({ baseDir: join(dir, `cfg-${mode}-${Math.random().toString(36).slice(2, 7)}`), reposBaseDir: join(dir, "repos"), log: () => undefined, registerExitHook: false });
+		const m = new CleanupManager({ baseDir: join(dir, `cfg-${mode}-${Math.random().toString(36).slice(2, 7)}`), reposBaseDir: join(dir, "repos"), log: () => undefined, registerExitHook: false, home: join(dir, "home"), runCommand: () => true });
 		m.setPolicy({ mode, behaviours: mode === "harsh" ? HARSH_BEHAVIOURS : GENTLE_BEHAVIOURS });
 		return m;
 	}

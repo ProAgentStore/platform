@@ -430,6 +430,18 @@ export interface CleanupManagerOptions {
 	registerExitHook?: boolean;
 	/** The disk reading — injected so "above 90%" is testable without filling a disk. */
 	statfs?: typeof statfsSync;
+	/**
+	 * Whose caches a HARSH prune cleans (#1747). Absent in production: the real home, which is the point of the feature. A test supplies a temp directory it owns,
+	 * so the Xcode DerivedData rule can only ever touch a fixture.
+	 */
+	home?: string;
+	/**
+	 * How a cache-clean command (`pnpm store prune`, `npm cache clean --force`) runs (#1747). Absent in production: it really executes. A test supplies a
+	 * recorder that runs nothing, so a HARSH pass cannot prune the developer's real global stores.
+	 */
+	runCommand?: (cmd: string, args: string[]) => boolean;
+	/** The platform the cache rules apply to; absent means this machine's. Lets the macOS-only rule be exercised on a fixture anywhere. */
+	platform?: NodeJS.Platform;
 }
 
 /**
@@ -748,7 +760,7 @@ export class CleanupManager {
 
 	/** A cleanup pass on demand: sweep, browsers, stale temp, and (when allowed) the caches. Reports bytes freed. */
 	async runPass(reason: string, liveSessionIds: ReadonlySet<string>, liveRoots: readonly number[]): Promise<CleanupReport> {
-		const before = freeBytes(this.opts.reposBaseDir, this.opts.statfs) ?? freeBytes(homedir(), this.opts.statfs);
+		const before = freeBytes(this.opts.reposBaseDir, this.opts.statfs) ?? freeBytes(this.opts.home ?? homedir(), this.opts.statfs);
 		const report = this.blank(reason);
 		const b = this.policy.behaviours;
 		if (b.leftoverSweep) await this.sweepInto(report, liveSessionIds, liveRoots);
@@ -759,7 +771,7 @@ export class CleanupManager {
 			this.sweepSocketSafeDirs(maxAge, liveSessionIds);
 		}
 		if (b.cachePruning) await this.prune(reason, liveSessionIds, report);
-		const after = freeBytes(this.opts.reposBaseDir, this.opts.statfs) ?? freeBytes(homedir(), this.opts.statfs);
+		const after = freeBytes(this.opts.reposBaseDir, this.opts.statfs) ?? freeBytes(this.opts.home ?? homedir(), this.opts.statfs);
 		report.freedBytes = before !== null && after !== null ? Math.max(0, after - before) : null;
 		this.lastPass = report;
 		return report;
@@ -767,7 +779,7 @@ export class CleanupManager {
 
 	private async prune(reason: string, liveSessionIds: ReadonlySet<string>, into?: CleanupReport): Promise<void> {
 		const busy = [...this.tracked.values()].filter((t) => liveSessionIds.has(t.sessionId)).map((t) => t.workDir);
-		const r = pruneCaches({ reposBaseDir: this.opts.reposBaseDir, busyDirs: busy, git: this.git });
+		const r = pruneCaches({ reposBaseDir: this.opts.reposBaseDir, busyDirs: busy, git: this.git, home: this.opts.home, run: this.opts.runCommand, platform: this.opts.platform });
 		this.log(`[runner] cache prune (${reason}): ${r.prunedCaches.join(", ") || "no package caches"}; ${r.removedOutputs.length} ignored build output(s) removed`);
 		if (into) {
 			into.cachesPruned += r.prunedCaches.length;

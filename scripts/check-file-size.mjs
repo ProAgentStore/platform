@@ -67,7 +67,7 @@ const SLACK = 40;
  * nobody split it, so say why in the commit message.
  */
 const PINS = {
-	"packages/browser-runner/src/coding/cleanup.ts": 808, // NEW at #1565: engineEnv exports a short socket-safe TMPDIR (/tmp/pags-tmp-<hash>) and the session end and sweeps remove only the dirs this manager created, re-verified by dev+ino; the filesystem logic is cleanup-fs.ts.
+	"packages/browser-runner/src/coding/cleanup.ts": 820, // +12 at #1747: the manager takes an optional home, cache-command runner and platform and forwards them to pruneCaches (absent in production, so unchanged), which is how a test builds a HARSH manager that can only touch owned fixtures. NEW at #1565: engineEnv exports a short socket-safe TMPDIR (/tmp/pags-tmp-<hash>) and the session end and sweeps remove only the dirs this manager created, re-verified by dev+ino; the filesystem logic is cleanup-fs.ts.
 	// The five worst, and the two the #302 evidence is actually about.
 	//
 	// `workers/mcp/src/instance-tools/base.ts` was the largest of them at 1871 lines and 67

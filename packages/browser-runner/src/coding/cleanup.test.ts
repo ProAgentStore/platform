@@ -2,7 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, r
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	CleanupManager,
 	createSocketSafeTmp,
@@ -26,10 +26,45 @@ import {
 	socketSafeTmpDir,
 	type SweepContext,
 	sweepOldSessionTmp,
+	type CleanupManagerOptions,
 	type CleanupPolicy,
 	type Git,
 	type SystemOps,
 } from "./cleanup.js";
+
+// ── #1747: these tests never reach the developer's real caches ─────────────────────────────────────────────────────────────────────────────────────────
+//
+// A HARSH pass prunes package caches. In production that is `pnpm store prune`, `npm cache clean --force`, and on macOS the user's whole Xcode DerivedData
+// directory — right for the runner, and exactly what a test must never do on a developer's machine (and each real command costs seconds, which is how a
+// focused run reached 55s and the full suite a 120s timeout). So the pruning step is wrapped for this whole file: a manager that reaches it WITHOUT an owned
+// home and an inert command runner throws before anything can execute, and every manager below is built through `caches()`, which supplies both.
+const prunes = vi.hoisted(() => ({ seen: [] as Array<{ home: string | undefined; hasRunner: boolean; platform: string | undefined }> }));
+vi.mock("./cleanup-fs.js", async (importOriginal) => {
+	const real = await importOriginal<typeof import("./cleanup-fs.js")>();
+	return {
+		...real,
+		pruneCaches: (opts: Parameters<typeof real.pruneCaches>[0]) => {
+			prunes.seen.push({ home: opts.home, hasRunner: opts.run !== undefined, platform: opts.platform });
+			if (opts.home === undefined || opts.run === undefined) {
+				throw new Error("#1747: pruneCaches was reached without an isolated home and an inert command runner — it would run the real `pnpm store prune` / `npm cache clean --force` and could remove the real Xcode DerivedData. Build the manager with caches().");
+			}
+			return real.pruneCaches(opts);
+		},
+	};
+});
+
+/** A directory this file owns, standing in for the developer's home; and the commands a HARSH pass WOULD have run, recorded and never executed. */
+const ownedHome = mkdtempSync(join(tmpdir(), "pags-cleanup-home-"));
+const commandsRecorded: string[] = [];
+const caches = (): Pick<CleanupManagerOptions, "home" | "runCommand"> => ({
+	home: ownedHome,
+	runCommand: (cmd, args) => {
+		commandsRecorded.push([cmd, ...args].join(" "));
+		return true;
+	},
+});
+afterAll(() => rmSync(ownedHome, { recursive: true, force: true }));
+
 import { isPlaywrightTempProfile } from "../reaper.js";
 
 /**
@@ -333,7 +368,7 @@ describe("4. per-run temp folders and worktrees", () => {
 	afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 	it("a run's temp folder is made under <base>/tmp/<session> and removed when it ends", () => {
-		const m = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
+		const m = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
 		const { tmpDir } = m.startSession("s1", join(base, "repos", "x"));
 		expect(tmpDir).toBe(sessionTmpDir(base, "s1"));
 		writeFileSync(join(tmpDir as string, "scratch.bin"), "x");
@@ -352,7 +387,7 @@ describe("4. per-run temp folders and worktrees", () => {
 
 	it("temp folders are removed in BOTH modes when the session ends", async () => {
 		for (const policy of [GENTLE, HARSH]) {
-			const m = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
+			const m = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
 			m.setPolicy(policy);
 			const { tmpDir } = m.startSession(`s-${policy.mode}`, join(base, "repos", "x"));
 			expect(existsSync(tmpDir as string)).toBe(true);
@@ -364,7 +399,7 @@ describe("4. per-run temp folders and worktrees", () => {
 	});
 
 	it("with the behaviour off, no temp folder is made or removed", async () => {
-		const m = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
+		const m = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
 		m.setPolicy({ mode: "gentle", behaviours: { ...GENTLE_BEHAVIOURS, tempCleanup: false } });
 		expect(m.startSession("s1", base).tmpDir).toBeNull();
 	});
@@ -418,7 +453,7 @@ describe.skipIf(process.platform === "win32")("4b. the TMPDIR an engine is given
 	const OTHER_BASE = join("/tmp", "pags-cleanup-repro", "home", "a-different-runner-install", ".config", "proagentstore", "browser-runner");
 	const LONG_SESSION_ID = `csess_${"a1b2c3d4-".repeat(4)}end`; // well past the real 36-char uuid
 
-	const manager = (baseDir: string) => new CleanupManager({ baseDir, reposBaseDir: join(baseDir, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
+	const manager = (baseDir: string) => new CleanupManager({ ...caches(), baseDir, reposBaseDir: join(baseDir, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
 
 	const allocatedDirs: string[] = [];
 	afterEach(() => {
@@ -796,7 +831,7 @@ describe("Windows named-pipe temporary directories", () => {
 	});
 	const base = () => join(root, "long-runner-identity-".repeat(4));
 	const session = "csess_native_windows";
-	const manager = () => new CleanupManager({ baseDir: base(), reposBaseDir: join(base(), "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
+	const manager = () => new CleanupManager({ ...caches(), baseDir: base(), reposBaseDir: join(base(), "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false });
 
 	it("refuses Unix socket-safe allocation without creating a shared path", () => {
 		const candidate = socketSafeTmpDir(base(), session);
@@ -903,7 +938,7 @@ describe("the manager — mode decides what the disk and load readings trigger",
 	const roomyDisk = ((): typeof import("node:fs").statfsSync => (() => ({ blocks: 1000, bsize: 1, bavail: 700 })) as never)(); // 30% used
 
 	const manager = (statfs: typeof import("node:fs").statfsSync, logs: string[] = []) =>
-		new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: () => ({ ok: true, out: "" }), log: (l) => logs.push(l), registerExitHook: false, statfs });
+		new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: () => ({ ok: true, out: "" }), log: (l) => logs.push(l), registerExitHook: false, statfs });
 
 	it("HARSH prunes build outputs when the disk is over 90%", async () => {
 		const m = manager(fullDisk);
@@ -931,14 +966,14 @@ describe("the manager — mode decides what the disk and load readings trigger",
 
 	it("gentle only WARNS about a load mismatch; harsh also sweeps", async () => {
 		const ops = noOps([row(1, 0, 1, "init"), row(77, 1, 77, `node ${join(base, "repos")}/r/node_modules/.bin/vite`)]);
-		const g = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false, statfs: roomyDisk });
+		const g = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false, statfs: roomyDisk });
 		g.setPolicy(GENTLE);
 		await g.observe({ load1: 80, cpus: 4, sessionsCpuPct: 20, diskPath: base }, new Set(), []);
 		expect(g.status(base).loadMismatch).toBe(true);
 		expect(g.status(base).warnings.join(" ")).toMatch(/leftover processes are likely/);
 		expect(ops.sent.filter(([, s]) => s === "SIGTERM")).toEqual([]); // warned, did not touch
 
-		const h = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false, statfs: roomyDisk });
+		const h = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false, statfs: roomyDisk });
 		h.setPolicy(HARSH);
 		await h.observe({ load1: 80, cpus: 4, sessionsCpuPct: 20, diskPath: base }, new Set(), []);
 		expect(ops.sent.filter(([, s]) => s === "SIGTERM").map(([t]) => t)).toEqual([77]); // the harsh sweep ended the orphaned vite
@@ -954,7 +989,7 @@ describe("the manager — mode decides what the disk and load readings trigger",
 
 	it("reports the active mode, the switches and the orphans it left alone, for the heartbeat", async () => {
 		const ops = noOps([row(1, 0, 1, "init"), row(77, 1, 300, "node /x/y.js")]);
-		const m = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false, statfs: roomyDisk });
+		const m = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false, statfs: roomyDisk });
 		m.setPolicy(GENTLE);
 		m.startSession("ended-1", base);
 		m.noteProcess("ended-1", 300);
@@ -970,7 +1005,7 @@ describe("the manager — mode decides what the disk and load readings trigger",
 	it("a pass on demand reports what it did and the bytes it freed", async () => {
 		let free = 100;
 		const statfs = (() => ({ blocks: 1000, bsize: 1, bavail: free })) as never;
-		const m = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: () => ({ ok: true, out: "" }), log: () => undefined, registerExitHook: false, statfs });
+		const m = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: () => ({ ok: true, out: "" }), log: () => undefined, registerExitHook: false, statfs });
 		m.setPolicy(HARSH);
 		const dist = join(base, "repos", "r", "dist");
 		const orig = existsSync(dist);
@@ -986,8 +1021,119 @@ describe("the manager — mode decides what the disk and load readings trigger",
 
 	it("never throws: a sweep that cannot read the process table costs nothing", async () => {
 		const ops = { ...noOps(), table: () => null } as SystemOps;
-		const m = new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false });
+		const m = new CleanupManager({ ...caches(), baseDir: base, reposBaseDir: join(base, "repos"), ops, git: gitNone, log: () => undefined, registerExitHook: false });
 		await expect(m.endSession("nope", new Set(), [])).resolves.toMatchObject({ orphansFound: 0 });
+	});
+});
+
+describe("1747. a HARSH pass cannot reach the developer's real caches", () => {
+	let base: string;
+	const homes: string[] = [];
+	beforeEach(() => {
+		base = mkdtempSync(join(tmpdir(), "pags-1747-"));
+		mkdirSync(join(base, "repos"), { recursive: true });
+		commandsRecorded.length = 0;
+		prunes.seen.length = 0;
+	});
+	afterEach(() => {
+		rmSync(base, { recursive: true, force: true });
+		for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true });
+	});
+	const manager = (extra: Partial<CleanupManagerOptions> = {}) => new CleanupManager({ baseDir: base, reposBaseDir: join(base, "repos"), ops: noOps(), git: gitNone, log: () => undefined, registerExitHook: false, ...extra });
+	/** An owned stand-in home with a DerivedData tree, a sibling that must survive, and a recorder that executes nothing. */
+	function fakeHome() {
+		const home = mkdtempSync(join(tmpdir(), "pags-1747-home-"));
+		homes.push(home);
+		const derived = join(home, "Library", "Developer", "Xcode", "DerivedData");
+		mkdirSync(join(derived, "App-abc123", "Build"), { recursive: true });
+		writeFileSync(join(derived, "App-abc123", "Build", "output.o"), "object");
+		const keepArchives = join(home, "Library", "Developer", "Xcode", "Archives", "keep.xcarchive");
+		const keepCaches = join(home, "Library", "Caches", "keep");
+		mkdirSync(dirname(keepArchives), { recursive: true });
+		mkdirSync(dirname(keepCaches), { recursive: true });
+		writeFileSync(keepArchives, "archive");
+		writeFileSync(keepCaches, "cache");
+		const ran: string[] = [];
+		return { home, derived, keepArchives, keepCaches, ran, runCommand: (cmd: string, args: string[]) => {
+				ran.push([cmd, ...args].join(" "));
+				return true;
+			},
+		};
+	}
+
+	it("runs the two cache commands through the injected runner, and neither is executed", async () => {
+		const m = manager({ ...caches() });
+		m.setPolicy(HARSH);
+		const report = await m.runPass("test", new Set(), []);
+		expect(commandsRecorded).toEqual(["pnpm store prune", "npm cache clean --force"]);
+		expect(report.cachesPruned).toBe(2);
+		// The only home and runner the pruning step was ever given were this file's own.
+		expect(prunes.seen).toEqual([{ home: ownedHome, hasRunner: true, platform: undefined }]);
+	});
+
+	it("the macOS Xcode rule removes DerivedData from the OWNED home only, and nothing beside it", async () => {
+		const f = fakeHome();
+		const m = manager({ home: f.home, runCommand: f.runCommand, platform: "darwin" });
+		m.setPolicy(HARSH);
+		const report = await m.runPass("test", new Set(), []);
+		expect(existsSync(f.derived)).toBe(false);
+		expect(existsSync(f.keepArchives)).toBe(true);
+		expect(existsSync(f.keepCaches)).toBe(true);
+		expect(report.cachesPruned).toBe(3); // pnpm, npm, Xcode DerivedData
+		expect(f.ran).toEqual(["pnpm store prune", "npm cache clean --force"]);
+		expect(prunes.seen.map((p) => p.home)).toEqual([f.home]);
+	});
+
+	it("on any other platform the same fixture is left alone", async () => {
+		for (const platform of ["linux", "win32"] as const) {
+			const f = fakeHome();
+			const m = manager({ home: f.home, runCommand: f.runCommand, platform });
+			m.setPolicy(HARSH);
+			const report = await m.runPass("test", new Set(), []);
+			expect(existsSync(join(f.derived, "App-abc123", "Build", "output.o"))).toBe(true);
+			expect(report.cachesPruned).toBe(2);
+		}
+	});
+
+	it("a failed cache command is not counted as pruned, and the pass still finishes", async () => {
+		const f = fakeHome();
+		const m = manager({ home: f.home, runCommand: () => false, platform: "linux" });
+		m.setPolicy(HARSH);
+		expect((await m.runPass("test", new Set(), [])).cachesPruned).toBe(0);
+	});
+
+	it("a manager built WITHOUT an owned home and runner is refused before any command can run", async () => {
+		const m = manager(); // production defaults: the real home, the real pnpm and npm
+		m.setPolicy(HARSH);
+		await expect(m.runPass("test", new Set(), [])).rejects.toThrow(/#1747: pruneCaches was reached without an isolated home/);
+		expect(commandsRecorded).toEqual([]);
+		// Half of it is not enough either: an owned home with the real runner, or the reverse.
+		const half = manager({ home: ownedHome });
+		half.setPolicy(HARSH);
+		await expect(half.runPass("test", new Set(), [])).rejects.toThrow(/#1747/);
+		const otherHalf = manager({ runCommand: () => true });
+		otherHalf.setPolicy(HARSH);
+		await expect(otherHalf.runPass("test", new Set(), [])).rejects.toThrow(/#1747/);
+	});
+
+	it("GENTLE never reaches the pruning step at all", async () => {
+		const m = manager();
+		m.setPolicy(GENTLE);
+		await m.runPass("test", new Set(), []);
+		expect(prunes.seen).toEqual([]);
+		expect(commandsRecorded).toEqual([]);
+	});
+
+	it("the ignored-build-output cleanup, the part that is always real, still works inside owned checkouts", async () => {
+		mkdirSync(join(base, "repos", "r", ".git"), { recursive: true });
+		mkdirSync(join(base, "repos", "r", "dist"), { recursive: true });
+		writeFileSync(join(base, "repos", "r", "src.ts"), "source");
+		const m = manager({ ...caches(), git: () => ({ ok: true, out: "" }) });
+		m.setPolicy(HARSH);
+		const report = await m.runPass("test", new Set(), []);
+		expect(report.buildOutputsRemoved).toBe(1);
+		expect(existsSync(join(base, "repos", "r", "dist"))).toBe(false);
+		expect(existsSync(join(base, "repos", "r", "src.ts"))).toBe(true);
 	});
 });
 
