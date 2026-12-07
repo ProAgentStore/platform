@@ -8,6 +8,7 @@
 // because "start it, or queue it if you cannot" is one decision and splitting it across two routes
 // would let a caller reach the queue without ever attempting the start.
 
+import { repoBlockersWithRecovery } from "../lib/checkout-recovery.js";
 import { objectiveJobKey, objectiveNextFlags } from "../lib/board-order.js";
 import type { Hono } from "hono";
 import { HttpError, requireUser } from "../lib/auth.js";
@@ -18,7 +19,6 @@ import { cancelQueueEntry, getQueueEntry, listQueue, listQueueHistory } from "..
 import { clientClaimFrom, listLifecycle, recordLifecycle } from "../lib/objective-lifecycle.js";
 import { cursorParam } from "../lib/keyset-cursor.js";
 import { requireOwnedInstance } from "./instances-runtime.js";
-import { listRepoBlockers } from "../lib/repo-admission-blocker.js";
 import type { Env } from "../types.js";
 
 /**
@@ -76,7 +76,7 @@ export function registerLoopQueueRoutes(router: Hono<{ Bindings: Env }>): void {
 			inFlightStarts,
 			blockedOnAnswer,
 			// #1515: a repo whose pre-flight stopped a run holds its whole queue, in order, behind this one condition — not an objective's failure.
-			repoBlockers: await listRepoBlockers(c.env, instanceId, session.uid),
+			repoBlockers: await repoBlockersWithRecovery(c.env, instanceId, session.uid),
 			handoff: handoff ?? (repoParam ? { state: activeRun ? "working" : "safe_to_start_next", detail: "" } : null),
 		});
 	});

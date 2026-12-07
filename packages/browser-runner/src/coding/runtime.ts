@@ -3,6 +3,7 @@ import { confineCloneTarget, requireEmptyCloneTarget, resolveCloneLocation } fro
 import { codingEngineModelProblem } from "./engine-model-policy.js";
 import type { RecordAck, RecordCursor } from "./record-cursor.js";
 import { actDigest, type EngineInputs } from "./input-ledger.js";
+import { recoverCheckout, type RecoverInput } from "./checkout-recover.js";
 import { cleanCheckout, type CheckoutCleanAction } from "./checkout-clean.js";
 import { parkRestore, parkSnapshot } from "./park-snapshot.js";
 import { runObjective } from "./run-objective.js";
@@ -453,6 +454,11 @@ export class CodingRuntime {
 	/** Stash or discard a checkout's local changes with a backup, then optionally fast-forward it (#1324, `checkout-clean.ts`). */
 	checkoutClean(input: { workDir?: string; repoId?: string; action: CheckoutCleanAction; label: string; pull?: boolean; branch?: string }) {
 		return cleanCheckout(this.parkWorkDir(input), input);
+	}
+
+	/** Preserve and fast-forward an abandoned, blocking checkout when every safety check holds (#1755, `checkout-recover.ts`). Local refs only. */
+	checkoutRecover(input: { workDir?: string; repoId?: string } & RecoverInput) {
+		return recoverCheckout(this.parkWorkDir(input), input);
 	}
 
 	/** Put a parked run's work back by its exact id — onto a clean tree, only if it applies cleanly (#1077). */

@@ -638,6 +638,15 @@ async function route(runner: LocalRunner, req: IncomingMessage, res: ServerRespo
 			return json(res, 400, { error: e instanceof Error ? e.message : String(e) });
 		}
 	}
+	// Preserve and fast-forward an ABANDONED checkout that blocks the queue (#1755, `coding/checkout-recover.ts`). Refusals are 200s with an outcome.
+	if (req.method === "POST" && path === "/coding/checkout-recover") {
+		const b = await readJson<{ workDir?: string; repoId?: string; label: string; branch?: string; windows?: Array<{ from: number; to: number }>; expect?: { head: string | null; digest: string | null }; inspectOnly?: boolean }>(req);
+		try {
+			return json(res, 200, runner.coding.checkoutRecover({ ...b, label: String(b.label ?? ""), windows: Array.isArray(b.windows) ? b.windows : [] }));
+		} catch (e: unknown) {
+			return json(res, 400, { error: e instanceof Error ? e.message : String(e) });
+		}
+	}
 	if (req.method === "POST" && path === "/coding/git-remote") {
 		const b = await readJson<{ sessionId?: string; workDir?: string }>(req);
 		try {

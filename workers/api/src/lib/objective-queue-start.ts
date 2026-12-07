@@ -19,6 +19,7 @@
 // abandoned is the "if I forget to check back, the request is just lost" the issue is about, wearing
 // a different hat.
 
+import { autoRecoverBlockedRepo, describeRecovery } from "./checkout-recovery.js";
 import { capabilitiesForInstance } from "./agent-capabilities.js";
 import { resolveCodingIterations } from "./loop-limits.js";
 import { readLoopLimits } from "./loop-limits-store.js";
@@ -72,7 +73,11 @@ export async function tryDequeueAndStart(env: Env, instanceId: string, repoId: s
 		// #1515: a repo whose pre-flight (the dirty/behind sync gate) just stopped a run holds EVERY entry behind it. Starting the next
 		// one only fails it on the same blocker and consumes it — so nothing is claimed; the queue keeps every entry and its order.
 		const blocker = repoId ? await readRepoBlocker(env, instanceId, repoId) : null;
-		if (blocker) return { drained: false, held: describeRepoBlocker(blocker) };
+		if (blocker) {
+			// #1755: one automatic, verified recovery per safe, abandoned blocker (maintenance, not a run). If it clears the checkout the drain goes on.
+			const { recovered, recovery } = await autoRecoverBlockedRepo(env, { instanceId, userId, blocker });
+			if (!recovered) return { drained: false, held: `${describeRepoBlocker(blocker)}${recovery ? ` ${describeRecovery(recovery)}` : ""}` };
+		}
 		// A run that parked on a question, released this checkout and now has its answer goes FIRST
 		// (#1077): it was there before anything queued. Woken, it takes the checkout back; its own end drains next.
 		const parked = repoId ? await releasedRunAwaitingCheckout(env, instanceId, repoId).catch(() => null) : null;

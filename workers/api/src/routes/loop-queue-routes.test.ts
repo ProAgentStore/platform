@@ -40,7 +40,7 @@ vi.mock("../lib/coding-handoff-store.js", () => ({ storedHandoff: (...a: unknown
 
 // A repo whose pre-flight stopped a run holds its queue (#1515) — real behaviour in repo-admission-blocker.test.ts.
 const listRepoBlockers = vi.fn();
-vi.mock("../lib/repo-admission-blocker.js", () => ({ listRepoBlockers: (...a: unknown[]) => listRepoBlockers(...a) }));
+vi.mock("../lib/repo-admission-blocker.js", () => ({ listRepoBlockers: (...a: unknown[]) => listRepoBlockers(...a), clearRepoBlocker: async () => false }));
 
 const { registerLoopQueueRoutes } = await import("./loop-queue-routes.js");
 
@@ -93,7 +93,7 @@ describe("GET /:id/loop/queue", () => {
 		const blocker = { repoId: "r1", message: "The checkout is dirty and behind origin/main (#801).", since: 5, runId: "run-0" };
 		listRepoBlockers.mockResolvedValue([blocker]);
 		const body = (await (await app().request("/i1/loop/queue?repo_id=r1", {}, {} as Env)).json()) as { entries: unknown[]; repoBlockers: unknown[] };
-		expect(body.repoBlockers).toEqual([blocker]);
+		expect(body.repoBlockers).toEqual([{ ...blocker, recovery: null, receipt: null, nextOwner: "platform" }]); // #1755: the same list, each with its recovery record (none yet)
 		expect(body.entries).toHaveLength(2); // every entry is still listed, pending and in order
 		expect(listRepoBlockers.mock.calls[0].slice(1)).toEqual(["i1", "u1"]);
 	});

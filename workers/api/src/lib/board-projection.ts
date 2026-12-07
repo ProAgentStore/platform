@@ -29,6 +29,8 @@ import { type BoardCardIdentity, type BoardIdentityRecord, cardIdentityForRecord
 import { boardOrderSql } from "./board-order.js";
 import { ANSWER_PENDING_SQL } from "./coder-question-store.js";
 import { DEFAULT_TRIAGE, readTriage, type Triage } from "./inbox-triage.js";
+import { listRecoveries, repoHoldView } from "./checkout-recovery.js";
+import { listRepoBlockers } from "./repo-admission-blocker.js";
 import { instanceListName } from "./instance-config.js";
 
 export const BOARD_LANE_IDS = ["queued", "in_progress", "blocked", "done"] as const;
@@ -59,6 +61,8 @@ export interface CardFacts {
 	runStatus?: string | null;
 	/** The question text, for the blocker line. */
 	question?: string | null;
+	/** A pending queued objective held behind its repo's admission blocker (#1515), with the recovery receipt (#1755): `repoHoldView`, the same view MCP shows. */
+	repoHold?: { what: string; nextOwner: "owner" | "platform" } | null;
 }
 
 export interface CardClassification {
@@ -126,6 +130,7 @@ export function classifyCard(f: CardFacts): CardClassification {
 	switch (f.kind) {
 		case "queued-objective": {
 			// pending: waiting its turn. running: claimed by a drain and being started: awaiting its first session. Both are Queued.
+			if (f.status === "pending" && f.repoHold) return f.repoHold.nextOwner === "owner" ? blockedOnOwner(f.repoHold.what) : blockedOn(f.repoHold.what, "platform");
 			if (f.status === "pending" || f.status === "running") return queued();
 			if (f.status === "failed") return done("failed");
 			if (f.status === "cancelled") return done("stopped");
@@ -255,7 +260,7 @@ export async function readBoardProjection(env: Env, instanceId: string, userId: 
 		q(`SELECT id, application_id, status, created_at, started_at, ended_at, updated_at FROM local_apply_runs WHERE instance_id = ?1 AND user_id = ?2 ORDER BY created_at DESC LIMIT ${LIMIT}`),
 		q(`SELECT id, application_id, status, created_at, started_at, ended_at, updated_at FROM local_artifact_runs WHERE instance_id = ?1 AND user_id = ?2 ORDER BY created_at DESC LIMIT ${LIMIT}`),
 		q(`SELECT id, objective, status, created_at, updated_at FROM local_browser_runs WHERE instance_id = ?1 AND user_id = ?2 ORDER BY created_at DESC LIMIT ${LIMIT}`),
-		q(`SELECT id, objective, status, run_id, created_at, started_at, finished_at FROM instance_objective_queue WHERE instance_id = ?1 AND user_id = ?2 AND status IN ('pending', 'running', 'started', 'failed') ORDER BY created_at DESC LIMIT ${LIMIT}`),
+		q(`SELECT id, objective, status, run_id, repo_id, created_at, started_at, finished_at FROM instance_objective_queue WHERE instance_id = ?1 AND user_id = ?2 AND status IN ('pending', 'running', 'started', 'failed') ORDER BY created_at DESC LIMIT ${LIMIT}`),
 		// Unstarted tickets, in the auto-pickup's OWN order (`boardOrderSql`, the join and predicates `ticket-queue.ts` uses), so the
 		// board shows what the picker would take next without the picker changing. A ticket with a run (or attached task runs) is
 		// started: that run's card owns it.
@@ -271,6 +276,7 @@ export async function readBoardProjection(env: Env, instanceId: string, userId: 
 		q(`SELECT id, type, status, payload, updated_at FROM instance_runtime_tasks WHERE instance_id = ?1 AND user_id = ?2 AND hidden = 0 AND type NOT IN ('coding.session', 'local_browser.scan', 'application.run') ORDER BY updated_at DESC LIMIT ${LIMIT}`),
 	]);
 	const scope = { instanceId, userId };
+	const [holds, recoveries] = await Promise.all([listRepoBlockers(env, instanceId, userId), listRecoveries(env, instanceId, userId)]);
 	/** The inbox item each card is waiting on (#1697), by card id, filled while the cards are built. */
 	const ownerItemOf = new Map<string, string>();
 	const cards: ProjectedCard[] = [];
@@ -357,6 +363,10 @@ export async function readBoardProjection(env: Env, instanceId: string, userId: 
 		);
 	}
 
+	const repoHoldFor = (repoId: string) => {
+		const b = repoId ? holds.find((x) => x.repoId === repoId) : undefined;
+		return b ? repoHoldView(b, recoveries.find((r) => r.repoId === repoId) ?? null) : null;
+	};
 	// A queued objective is a card until a real session exists; then the session card owns the work (no duplicate, no gap).
 	for (const e of queue) {
 		const entryId = str(e.id);
@@ -366,7 +376,7 @@ export async function readBoardProjection(env: Env, instanceId: string, userId: 
 		const run = runId ? runById.get(runId) : undefined;
 		push(
 			{ kind: "queued-objective", instanceId, userId, entryId, status: str(e.status), runId: runId || null, sessionId: sessionId || null },
-			{ kind: "queued-objective", status: str(e.status), runStatus: run ? str(run.status) : null },
+			{ kind: "queued-objective", status: str(e.status), runStatus: run ? str(run.status) : null, repoHold: repoHoldFor(str(e.repo_id)) },
 			{ status: str(e.status), runId: runId || null, queueEntryId: entryId, sessionId: sessionId || null },
 			clip(str(e.objective).split("\n", 1)[0] || "Queued objective"),
 			num(e.finished_at) || num(e.started_at) || num(e.created_at),
