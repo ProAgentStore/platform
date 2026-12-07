@@ -1,6 +1,6 @@
 # Scoped OAuth grants for outside apps (#1752, epic #1750)
 
-A FreeAppStore app asks the owner, once, to run `web.extract` on **one** of their instances. The app (through the FreeAppStore backend) gets a token that can do that and nothing
+A FreeAppStore app asks the owner, once, to run `web.extract` on **one** of their instances, always an instance of the dedicated **Web Lookup** agent (#1762). The app (through the FreeAppStore backend) gets a token that can do that and nothing
 else. It is never a PAGS session. The task itself is #1751; this is the grant around it.
 
 ## Shape
@@ -20,8 +20,13 @@ It reuses the `@cloudflare/workers-oauth-provider` instance that serves MCP (`wo
 
 1. The FreeAppStore backend sends the owner's browser to `/authorize` with `client_id=freeappstore-backend`, `scope=web.extract`, PKCE `S256`, `app=<appId>` and an optional display `app_name`.
 2. The consent screen names the app and the store, the scope and the daily cap. The owner signs in (GitHub or Google, the same sign-in as MCP).
-3. The owner picks the instance. Only the owner's **active instances with no connector attached** are listed: no file-connector grant, write consent, MCP consent, HTTP credential binding or vault login.
+3. The owner confirms the Web Lookup agent. Only the owner's **active instances of the `web-lookup` catalog agent with no connector attached** are eligible (no file-connector grant, write consent, MCP consent, HTTP credential binding or vault login). The screen shows one of three things:
+   - **One Web Lookup instance:** it is named, no picker. Several: a picker.
+   - **None, and a machine is ready:** the screen says Allow creates a Web Lookup agent and runs it on the owner's computer. A machine is ready when it is connected (seen in the last 15 minutes), has a stable machine id and advertises `web.extract.netguard`. One machine is named; several get a picker (most recently seen first). **Allow** then subscribes the owner to `web-lookup` (the same `subscribeToAgent` as `subscribe_agent`), pins the new instance to that machine and records the grant, in one API call (`POST /v1/app-grants` with `provision: true`). The consent nonce is the idempotency key and is single-use, so a double submit makes one instance; a later consent finds the existing instance and creates nothing.
+   - **None, and no machine is ready:** the screen says a computer running a current `pags up` is needed. There is no Allow, and nothing is created.
 4. The API records the grant (`instance_app_grants`), the provider issues the code, and the backend exchanges it with its client secret and the PKCE verifier.
+
+The Web Lookup agent is seeded by migration `0359_seed_web_lookup_agent.sql` (`agent_web_lookup`, slug `web-lookup`, published, runtime `browser`, no tools, no workflow, no surfaces). Eligibility is by agent id, in `eligibleAppGrantInstances` and `createAppGrant`, and the gate re-checks it on **every** call (403 `wrong_agent`), so a grant can never run on another agent.
 
 ## What the token may do
 

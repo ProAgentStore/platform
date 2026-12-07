@@ -24,6 +24,20 @@ vi.mock("../lib/web-extract/store.js", () => ({
 	getWebExtractRun: vi.fn(async (_env: unknown, _i: string, _u: string, taskId: string) => ({ id: taskId, type: "web.extract", status: "completed", result: { ok: true }, sources: ["https://example.test/a"], visited: ["https://example.test/a"], steps: 3, createdAt: "2026-12-07 00:00:00" })),
 }));
 
+// The subscribe path (DOs, billing, notifications) is not under test; what is, is that provisioning goes through it exactly once. Stand-in: the same rows, the same idempotency key.
+vi.mock("./instances.js", () => ({
+	subscribeToAgent: vi.fn(async (env: Env, session: { uid: string }, agentId: string, opts: { idempotencyKey?: string } = {}) => {
+		const key = opts.idempotencyKey ?? null;
+		if (key) {
+			const hit = (await env.DB.prepare("SELECT id, agent_id, status FROM agent_instances WHERE user_id = ?1 AND idempotency_key = ?2").bind(session.uid, key).first()) as { id: string; agent_id: string; status: string } | null;
+			if (hit) return { instanceId: hit.id, agentId: hit.agent_id, status: hit.status, idempotent: true as const };
+		}
+		const id = crypto.randomUUID();
+		await env.DB.prepare("INSERT INTO agent_instances (id, agent_id, user_id, status, config, idempotency_key) VALUES (?1, ?2, ?3, 'active', '{}', ?4)").bind(id, agentId, session.uid, key).run();
+		return { instanceId: id, agentId, status: "active" };
+	}),
+}));
+
 import { HttpError } from "../lib/auth.js";
 import { realSchemaD1, type RealSchemaD1, seedTenant } from "../lib/d1-sqlite.js";
 import { createAppGrant, type AppGrantRow } from "../lib/app-grants.js";
@@ -48,6 +62,9 @@ function setup() {
 	kv = new Map();
 	seedTenant(d1, { userId: "u1", instanceIds: ["web", "mail"] });
 	seedTenant(d1, { userId: "u2", instanceIds: ["theirs"] });
+	// "web" and "mail" are instances of the Web Lookup agent (seeded by migration 0359); "coder" is another agent's, which a grant must never land on.
+	d1.exec("UPDATE agent_instances SET agent_id = 'agent_web_lookup' WHERE id IN ('web', 'mail')");
+	seedTenant(d1, { userId: "u1", instanceIds: ["coder"] });
 	// "mail" holds a connector: a write consent on it makes it ineligible.
 	d1.exec("INSERT INTO instance_connector_consent (instance_id, user_id, connector, scope) VALUES ('mail', 'u1', 'github', 'write')");
 	const OAUTH_KV = { get: async (k: string) => kv.get(k) ?? null, delete: async (k: string) => void kv.delete(k) } as unknown as KVNamespace;
@@ -318,5 +335,97 @@ describe("consent: which instances may be granted", () => {
 		const { owner } = setup();
 		d1.exec("UPDATE agent_instances SET status = 'paused' WHERE id = 'web'");
 		expect((await owner("GET", "/v1/app-grants/eligible-instances")).body.instances).toEqual([]);
+	});
+});
+
+describe("only the Web Lookup agent (#1762)", () => {
+	it("is seeded as a published browser-runtime agent with no tools", () => {
+		setup();
+		const row = d1.sqlite.prepare("SELECT slug, visibility, status, config FROM agents WHERE id = 'agent_web_lookup'").get() as { slug: string; visibility: string; status: string; config: string };
+		expect([row.slug, row.visibility, row.status]).toEqual(["web-lookup", "published", "active"]);
+		expect(JSON.parse(row.config).capabilities).toEqual({ surfaces: [], runtime: "browser", workflow: null, tools: [] });
+	});
+
+	it("does not list, or grant on, an instance of any other agent", async () => {
+		const { owner } = setup();
+		expect(((await owner("GET", "/v1/app-grants/eligible-instances")).body.instances as Array<{ id: string }>).map((i) => i.id)).toEqual(["web"]);
+		const res = await owner("POST", "/v1/app-grants", { instance_id: "coder", app: "chordbook" });
+		expect(res.status).toBe(422);
+		expect(d1.sqlite.prepare("SELECT COUNT(*) AS n FROM instance_app_grants").get()).toEqual({ n: 0 });
+	});
+
+	it("the gate re-checks the agent on every call: a grant whose instance is not (or no longer is) Web Lookup runs nothing", async () => {
+		const { env, req } = setup();
+		const { headers } = await granted(env);
+		expect((await req("POST", "/v1/instances/web/tasks", headers, extract)).status).toBe(202);
+		d1.exec("UPDATE agent_instances SET agent_id = 'agent-1' WHERE id = 'web'");
+		for (const [method, path] of [["POST", "/v1/instances/web/tasks"], ["GET", "/v1/instances/web/tasks/t1"], ["GET", "/v1/app-grants/self"]] as const) {
+			const res = await req(method, path, headers, method === "POST" ? extract : undefined);
+			expect([res.status, res.body.error], `${method} ${path}`).toEqual([403, "wrong_agent"]);
+		}
+		expect(runner.created).toBe(1);
+	});
+});
+
+describe("first-time consent provisions the agent (#1762)", () => {
+	const machine = (userId: string, id: string, caps: string[], seen = "datetime('now')", node = "laptop.local") => {
+		d1.exec(
+			`INSERT INTO instance_runtime_nodes (instance_id, user_id, runner_node, placement, endpoint_url, capabilities, runner_version, machine_id, status, last_seen_at)
+       VALUES ('coder', '${userId}', '${node}', 'local', 'http://x', '${JSON.stringify(caps)}', '1', '${id}', 'registered', ${seen})`,
+		);
+	};
+	const fresh = () => {
+		const t = setup();
+		d1.exec("UPDATE agent_instances SET agent_id = 'agent-1' WHERE id IN ('web', 'mail')"); // the owner has no Web Lookup instance yet
+		return t;
+	};
+	const ids = () => (d1.sqlite.prepare("SELECT id FROM agent_instances WHERE agent_id = 'agent_web_lookup'").all() as Array<{ id: string }>).map((r) => r.id);
+
+	it("offers only connected machines that advertise the network guard, and only while there is no instance", async () => {
+		const t = fresh();
+		machine("u1", "machine-old-runner", ["browser.playwright"]);
+		machine("u1", "machine-stale", ["web.extract.netguard"], "datetime('now', '-2 hours')", "stale.local");
+		expect((await t.owner("GET", "/v1/app-grants/eligible-instances")).body).toEqual({ instances: [], machines: [] });
+		machine("u1", "machine-good-01", ["browser.playwright", "web.extract.netguard"], "datetime('now', '-1 minutes')", "good.local");
+		machine("u1", "machine-good-02", ["web.extract.netguard"], "datetime('now')", "newest.local");
+		expect((await t.owner("GET", "/v1/app-grants/eligible-instances")).body).toEqual({
+			instances: [],
+			machines: [{ id: "machine-good-02", name: "newest.local" }, { id: "machine-good-01", name: "good.local" }],
+		});
+		expect((await t.owner("GET", "/v1/app-grants/eligible-instances", undefined, "u2")).body).toEqual({ instances: [], machines: [] });
+	});
+
+	it("Allow creates exactly one instance, pins it to the machine and records one grant; a second submit adds no instance", async () => {
+		const t = fresh();
+		machine("u1", "machine-good-01", ["web.extract.netguard"]);
+		const ask = { provision: true, machine_id: "machine-good-01", idempotency_key: "nonce-1", app: "chordbook", app_name: "Chordbook" };
+		const first = await t.owner("POST", "/v1/app-grants", ask);
+		expect(first.status).toBe(201);
+		expect(first.body).toMatchObject({ app: "fas:chordbook", provisioned: true });
+		const [id] = ids();
+		expect(ids()).toHaveLength(1);
+		expect(first.body.instanceId).toBe(id);
+		expect(JSON.parse((d1.sqlite.prepare("SELECT config FROM agent_instances WHERE id = ?").get(id) as { config: string }).config).runnerMachineId).toBe("machine-good-01");
+
+		// the same submit again (concurrent double click): the key returns the same instance, still one
+		const again = await t.owner("POST", "/v1/app-grants", ask);
+		expect(again.status).toBe(201);
+		expect(ids()).toHaveLength(1);
+		// and a later consent finds the instance instead of creating another
+		const later = await t.owner("POST", "/v1/app-grants", { provision: true, machine_id: "machine-good-01", idempotency_key: "nonce-2", app: "other-app" });
+		expect([later.status, later.body.instanceId, later.body.provisioned]).toEqual([201, id, false]);
+		expect(ids()).toHaveLength(1);
+	});
+
+	it("with no eligible machine it says so and creates nothing", async () => {
+		const t = fresh();
+		machine("u1", "machine-old-runner", ["browser.playwright"]);
+		for (const body of [{ provision: true, app: "chordbook" }, { provision: true, machine_id: "machine-old-runner", app: "chordbook" }, { provision: true, machine_id: "not-mine-123", app: "chordbook" }]) {
+			const res = await t.owner("POST", "/v1/app-grants", body);
+			expect(res.status).toBe(422);
+			expect(String(res.body.error)).toContain("pags up");
+		}
+		expect(ids()).toEqual([]);
+		expect(d1.sqlite.prepare("SELECT COUNT(*) AS n FROM instance_app_grants").get()).toEqual({ n: 0 });
 	});
 });

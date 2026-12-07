@@ -5,7 +5,9 @@
  * counter, the list of tasks the grant created, and the audit trail. Every audit event points at ids and sizes, never at content (ADR-0004).
  */
 import { logEvent } from "./events.js";
-import { WEB_EXTRACT_TASK_TYPE } from "./web-extract/constants.js";
+import { MACHINE_SILENT_MS } from "./machine-silence.js";
+import { machineDisplayNames } from "./machine-names.js";
+import { WEB_EXTRACT_NETGUARD_CAPABILITY, WEB_EXTRACT_TASK_TYPE } from "./web-extract/constants.js";
 import { instanceListView } from "./instance-config.js";
 import type { Env } from "../types.js";
 
@@ -58,20 +60,60 @@ export async function appGrantUsable(env: Env, grant: AppGrantRow | null): Promi
 	return true;
 }
 
+/** The one catalog agent an app grant may run on (seeded by migration 0359, #1762). Checked by id, never by name. */
+export const WEB_LOOKUP_AGENT_ID = "agent_web_lookup";
+/** The slug the consent screen subscribes the owner to; the same agent. */
+export const WEB_LOOKUP_AGENT_SLUG = "web-lookup";
+
+/** Is this instance one of the owner's instances of the Web Lookup agent? The gate asks it on every call, so a grant can never run on another agent. */
+export async function isWebLookupInstance(env: Env, instanceId: string, userId: string): Promise<boolean> {
+	const row = await env.DB.prepare("SELECT 1 AS ok FROM agent_instances WHERE id = ?1 AND user_id = ?2 AND agent_id = ?3").bind(instanceId, userId, WEB_LOOKUP_AGENT_ID).first();
+	return Boolean(row);
+}
+
 export interface EligibleInstance {
 	id: string;
 	name: string;
 }
 
+export interface EligibleMachine {
+	id: string;
+	name: string;
+}
+
 /**
- * The owner's instances a `web.extract` grant may be made on: active ones with NO connector attached (the dedicated "Web lookup" instance of the epic).
+ * The owner's machines a Web Lookup instance may be pinned to: seen recently, with a stable machine id, and advertising the connect-time network guard
+ * (`web.extract.netguard`, #1759) that `web.extract` requires. Most recently seen first.
+ */
+export async function eligibleAppGrantMachines(env: Env, userId: string): Promise<EligibleMachine[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT machine_id, runner_node, last_seen_at FROM instance_runtime_nodes
+     WHERE user_id = ?1 AND machine_id IS NOT NULL AND machine_id != '' AND last_seen_at >= datetime('now', ?2)
+       AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(capabilities) THEN capabilities ELSE '[]' END) WHERE value = ?3)
+     ORDER BY last_seen_at DESC LIMIT 100`,
+	)
+		.bind(userId, `-${MACHINE_SILENT_MS / 60_000} minutes`, WEB_EXTRACT_NETGUARD_CAPABILITY)
+		.all<{ machine_id: string; runner_node: string }>();
+	const names = await machineDisplayNames(env, userId);
+	const seen = new Set<string>();
+	const out: EligibleMachine[] = [];
+	for (const row of results ?? []) {
+		if (seen.has(row.machine_id)) continue;
+		seen.add(row.machine_id);
+		out.push({ id: row.machine_id, name: names.get(row.machine_id) ?? row.runner_node });
+	}
+	return out;
+}
+
+/**
+ * The owner's instances a `web.extract` grant may be made on: active instances of the Web Lookup agent (#1762) with NO connector attached.
  * "Attached" is what the Connections panel shows for an instance: a file-connector resource grant, a write consent, an MCP consent, an HTTP credential
  * binding or a vault login. An instance with any of them is never offered, so a grant cannot be made on an agent that holds reach into an account.
  */
 export async function eligibleAppGrantInstances(env: Env, userId: string): Promise<EligibleInstance[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT i.id, i.config AS instance_config, a.name FROM agent_instances i JOIN agents a ON a.id = i.agent_id
-     WHERE i.user_id = ?1 AND i.status = 'active'
+     WHERE i.user_id = ?1 AND i.status = 'active' AND i.agent_id = ?2
        AND NOT EXISTS (SELECT 1 FROM instance_connector_grants x WHERE x.instance_id = i.id)
        AND NOT EXISTS (SELECT 1 FROM instance_connector_consent x WHERE x.instance_id = i.id)
        AND NOT EXISTS (SELECT 1 FROM instance_mcp_consent x WHERE x.instance_id = i.id)
@@ -79,7 +121,7 @@ export async function eligibleAppGrantInstances(env: Env, userId: string): Promi
        AND NOT EXISTS (SELECT 1 FROM agent_credentials x WHERE x.instance_id = i.id)
      ORDER BY COALESCE(i.last_activity_at, i.updated_at) DESC LIMIT 100`,
 	)
-		.bind(userId)
+		.bind(userId, WEB_LOOKUP_AGENT_ID)
 		.all<{ id: string; instance_config: string | null; name: string }>();
 	return (results ?? []).map((row) => ({ id: row.id, name: instanceListView(row.instance_config).displayName || row.name }));
 }

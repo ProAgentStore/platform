@@ -19,6 +19,7 @@ import {
 	fasApp,
 	getAppGrant,
 	isAppId,
+	isWebLookupInstance,
 	recordAppGrantTask,
 	refundAppGrantRun,
 	secondsToCapReset,
@@ -63,6 +64,8 @@ async function serveGrant(c: Ctx, claims: AppGrantToken): Promise<Response> {
 	if (!grant || grant.user_id !== claims.uid || grant.instance_id !== claims.instanceId || grant.app !== claims.app || !(await appGrantUsable(c.env, grant))) {
 		return refuse(c, 403, "grant_revoked", "This grant was revoked or no longer exists.");
 	}
+	// A grant only ever runs on the Web Lookup agent (#1762): asked every call, so an instance that is not one (or no longer is) is refused whatever the row says.
+	if (!(await isWebLookupInstance(c.env, grant.instance_id, grant.user_id))) return refuse(c, 403, "wrong_agent", "This grant is not on a Web Lookup agent.");
 	if (await isSuspended(c, grant.user_id)) return refuse(c, 403, "account_suspended", "Account suspended");
 	// The app binding: the FAS proxy sets this header server-side, so a token lifted out of the vault cannot be used by another app.
 	const claimed = c.req.header(APP_HEADER);

@@ -61,6 +61,10 @@ type Env = { OAUTH_KV: KVNamespace; SESSION_SIGNING_KEY: string; API_BASE: strin
 /** What the stubbed PAGS API saw and what it answers. */
 const api = {
 	instances: [{ id: "web", name: "Web lookup" }] as Array<{ id: string; name: string }>,
+	/** Machines the API would create a Web Lookup agent on, offered only while there is no instance. */
+	machines: [] as Array<{ id: string; name: string }>,
+	/** Instances the stub created for a first-time Allow. */
+	created: [] as string[],
 	revoked: false,
 	down: false,
 	calls: [] as Array<{ method: string; path: string; headers: Headers; body: string }>,
@@ -78,9 +82,14 @@ function stubApi() {
 			if (api.down) throw new Error("network");
 			if (url.pathname === "/v1/auth/mcp/exchange") return Response.json({ session: await signMcpSession({ uid: OWNER, roles: ["user"] }, KEY, 3600) });
 			if (url.pathname === "/v1/auth/me") return Response.json({ ok: true });
-			if (url.pathname === "/v1/app-grants/eligible-instances") return Response.json({ instances: api.instances });
+			if (url.pathname === "/v1/app-grants/eligible-instances") return Response.json({ instances: api.instances, machines: api.instances.length ? [] : api.machines });
 			if (url.pathname === "/v1/app-grants" && method === "POST") {
-				const b = JSON.parse(body) as { instance_id: string; app: string };
+				const b = JSON.parse(body) as { instance_id: string; app: string; provision?: boolean; machine_id?: string };
+				if (b.provision) {
+					if (!api.machines.some((m) => m.id === b.machine_id)) return Response.json({ error: "None of your computers is ready for web lookups." }, { status: 422 });
+					if (!api.created.length) api.created.push("created-1"); // idempotent: the same instance for a repeated submit
+					return Response.json({ id: "grant-1", instanceId: api.created[0], app: `fas:${b.app}`, dailyCap: 50, provisioned: true }, { status: 201 });
+				}
 				if (!api.instances.some((i) => i.id === b.instance_id)) return Response.json({ error: "That agent cannot be used" }, { status: 422 });
 				return Response.json({ id: "grant-1", instanceId: b.instance_id, app: `fas:${b.app}`, dailyCap: 50 }, { status: 201 });
 			}
@@ -183,6 +192,8 @@ beforeEach(() => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	vi.setSystemTime(T0);
 	api.instances = [{ id: "web", name: "Web lookup" }];
+	api.machines = [];
+	api.created = [];
 	api.revoked = false;
 	api.down = false;
 	api.calls = [];
@@ -203,7 +214,8 @@ describe("the consent round trip", () => {
 		expect(s.consentHtml).toContain("50 a day");
 		expect(s.pickerStatus).toBe(200);
 		expect(s.pickerHtml).toContain("Web lookup");
-		expect(s.pickerHtml).toContain("no connectors");
+		expect(s.pickerHtml).not.toContain("<select"); // one agent: named, not a picker
+		expect(s.pickerHtml).not.toContain("Only agents with no connectors");
 
 		const { res, tokens } = await connectApp(h);
 		expect(res.status).toBe(200);
@@ -230,16 +242,52 @@ describe("the consent round trip", () => {
 		expect((await refresh(((await renewed.json()) as Tokens).refresh_token)).status).toBe(400);
 	});
 
-	it("an owner with no eligible agent is told what to create, and nothing can be granted", async () => {
+	it("several Web Lookup agents: a picker", async () => {
+		api.instances = [{ id: "web", name: "Web Lookup" }, { id: "web2", name: "Web Lookup 2" }];
+		const s = await consentAndSignIn(harness());
+		expect(s.pickerHtml).toContain("<select");
+		expect(s.pickerHtml).toContain("Web Lookup 2");
+	});
+
+	it("no Web Lookup agent yet: the screen says Allow creates one on the owner's machine, and Allow makes the agent and the grant in one go", async () => {
+		api.instances = [];
+		api.machines = [{ id: "machine-1", name: "studio-mac" }];
+		const h = harness();
+		const s = await consentAndSignIn(h);
+		expect(s.pickerHtml).toContain("Allow</strong> creates it");
+		expect(s.pickerHtml).toContain("studio-mac");
+		expect(s.pickerHtml).not.toContain("<select"); // one machine: named, not a picker
+		const allowed = await pick(h, s, { provision: "1", machine_id: "machine-1", decision: "allow" });
+		expect(allowed.status).toBe(302);
+		const grants = api.calls.filter((c) => c.path === "/v1/app-grants" && c.method === "POST");
+		expect(grants).toHaveLength(1);
+		expect(JSON.parse(grants[0].body)).toEqual({ provision: true, machine_id: "machine-1", idempotency_key: s.nonce, app: "chordbook", app_name: "Chordbook" });
+		// a second submit of the same page is refused before it reaches the API
+		expect((await pick(h, s, { provision: "1", machine_id: "machine-1", decision: "allow" })).status).toBe(400);
+		expect(api.calls.filter((c) => c.path === "/v1/app-grants" && c.method === "POST")).toHaveLength(1);
+		expect(api.created).toHaveLength(1);
+	});
+
+	it("several machines: a machine picker", async () => {
+		api.instances = [];
+		api.machines = [{ id: "machine-1", name: "studio-mac" }, { id: "machine-2", name: "desk-pc" }];
+		const s = await consentAndSignIn(harness());
+		expect(s.pickerHtml).toContain('<select name="machine_id">');
+		expect(s.pickerHtml).toContain("desk-pc");
+	});
+
+	it("no Web Lookup agent and no computer ready: says what is needed, offers no Allow, and nothing is created", async () => {
 		api.instances = [];
 		const h = harness();
 		const s = await consentAndSignIn(h);
-		expect(s.pickerHtml).toContain("No agent to use yet");
-		expect(s.pickerHtml).not.toContain("<select");
-		// A forged choice is still refused by the API's own check, and nothing is issued.
-		const r = await pick(h, s, { instance_id: "web", decision: "allow" });
+		expect(s.pickerHtml).toContain("pags up");
+		expect(s.pickerHtml).toContain("Nothing has been created");
+		expect(s.pickerHtml).not.toContain('value="allow"');
+		// A forged Allow is still refused by the API's own check, and nothing is issued.
+		const r = await pick(h, s, { provision: "1", machine_id: "machine-1", decision: "allow" });
 		expect(r.status).toBe(422);
 		expect(r.headers.get("Location")).toBeNull();
+		expect(api.created).toEqual([]);
 	});
 
 	it("Cancel sends the app back access_denied and grants nothing", async () => {

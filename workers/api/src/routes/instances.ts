@@ -68,7 +68,7 @@ import { instanceCapFor, isEntitled, isPaywallEnforced, requirePro } from "../li
 import { retireSubscriptionSql } from "../lib/subscription-standing.js";
 import { liveAliasForPin, liveNodeIgnoringPin, relayConnected, verifyRunnerResponsive } from "../lib/runner-client.js";
 import { instanceSocketsUnder } from "../lib/machine-sockets.js";
-import type { Env } from "../types.js";
+import type { Env, SessionPayload } from "../types.js";
 import {
 	callRuntime,
 	RUNTIME_PROBE_TIMEOUT_MS,
@@ -165,23 +165,28 @@ function displayNameFrom(raw: unknown): string {
  * Public templates are subscribable by everyone. A creator may also subscribe to their own
  * draft/unlisted template: creation otherwise leaves a local-runtime agent in a dead end where
  * it must be published to the whole catalogue before its creator can run it privately.
- *  Optional body `{ displayName }`: the name the subscriber CHOSE for this one (#450).
- *  Optional body `{ idempotencyKey }`: a caller-supplied key (max 128 chars). A retry
- *  with the same key returns the existing instance instead of creating a duplicate (#716). */
-instanceRoutes.post("/:agentId/subscribe", async (c) => {
-	const session = await requireUser(c);
-	const agentId = c.req.param("agentId");
-	const body = (await c.req.json().catch(() => ({}))) as { displayName?: unknown; idempotencyKey?: unknown };
-	const chosenName = displayNameFrom(body.displayName);
+ *  Optional `displayName`: the name the subscriber CHOSE for this one (#450).
+ *  Optional `idempotencyKey`: a caller-supplied key (max 128 chars). A retry
+ *  with the same key returns the existing instance instead of creating a duplicate (#716).
+ *
+ * One function, two callers: `POST /:agentId/subscribe` and the app-grant consent that provisions the
+ * Web Lookup agent (#1762), so an instance made either way is the same instance. */
+export async function subscribeToAgent(
+	env: Env,
+	session: SessionPayload,
+	agentId: string,
+	opts: { displayName?: unknown; idempotencyKey?: unknown } = {},
+): Promise<{ instanceId: string; agentId: string; status: string; idempotent?: true }> {
+	const chosenName = displayNameFrom(opts.displayName);
 	const idempotencyKey =
-		typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()
-			? body.idempotencyKey.trim().slice(0, 128)
+		typeof opts.idempotencyKey === "string" && opts.idempotencyKey.trim()
+			? opts.idempotencyKey.trim().slice(0, 128)
 			: null;
 
 	// A catalogue subscriber gets published templates only. The template owner is the one
 	// exception: private drafts are how an owner composes and runs a personal pipeline before
 	// deciding whether it belongs in the public catalogue.
-	const agent = await c.env.DB.prepare(
+	const agent = await env.DB.prepare(
 		`SELECT id, name, model, visibility, config FROM agents
 		 WHERE (id = ?1 OR slug = ?1) AND (visibility = 'published' OR owner_id = ?2)`,
 	)
@@ -195,20 +200,20 @@ instanceRoutes.post("/:agentId/subscribe", async (c) => {
 	// idempotency_key) backs it up if two concurrent requests with the same key race past here —
 	// exactly one INSERT wins, the other fails the constraint, and the route re-reads the winner.
 	if (idempotencyKey) {
-		const existing = await c.env.DB.prepare(
+		const existing = await env.DB.prepare(
 			"SELECT id, agent_id, status FROM agent_instances WHERE user_id = ?1 AND idempotency_key = ?2",
 		)
 			.bind(session.uid, idempotencyKey)
 			.first<{ id: string; agent_id: string; status: string }>();
 		if (existing) {
-			return c.json({ instanceId: existing.id, agentId: existing.agent_id, status: existing.status, idempotent: true });
+			return { instanceId: existing.id, agentId: existing.agent_id, status: existing.status, idempotent: true };
 		}
 	}
 
 	// Multiple instances of the same agent are allowed (e.g. two Doc Chat libraries
 	// with different documents). Later ones fall back to a numbered display name so they're
 	// distinguishable on the dashboard; rename via PUT /:instanceId/name.
-	const sameAgent = await c.env.DB.prepare(
+	const sameAgent = await env.DB.prepare(
 		"SELECT COUNT(*) AS n FROM agent_instances WHERE agent_id = ?1 AND user_id = ?2",
 	)
 		.bind(agent.id, session.uid)
@@ -216,13 +221,13 @@ instanceRoutes.post("/:agentId/subscribe", async (c) => {
 	const nth = (sameAgent?.n ?? 0) + 1;
 
 	// Cap total instances per user: paid platform users are effectively unlimited for now.
-	const count = await c.env.DB.prepare(
+	const count = await env.DB.prepare(
 		"SELECT COUNT(*) AS n FROM agent_instances WHERE user_id = ?1",
 	)
 		.bind(session.uid)
 		.first<{ n: number }>();
-	const enforced = isPaywallEnforced(c.env);
-	const entitled = enforced ? await isEntitled(c.env, session) : true;
+	const enforced = isPaywallEnforced(env);
+	const entitled = enforced ? await isEntitled(env, session) : true;
 	const cap = instanceCapFor(entitled, enforced);
 	if ((count?.n ?? 0) >= cap)
 		throw new HttpError(
@@ -268,7 +273,7 @@ instanceRoutes.post("/:agentId/subscribe", async (c) => {
 	// The idempotency key is stored on the row so retries can look it up. NULL when omitted —
 	// the UNIQUE index on (user_id, idempotency_key) excludes NULLs, so omitting it always
 	// allows a new instance regardless of how many the user already has.
-	await c.env.DB.prepare(
+	await env.DB.prepare(
 		`INSERT INTO agent_instances (id, agent_id, user_id, status, config, idempotency_key, created_at, updated_at)
      VALUES (?1, ?2, ?3, 'active', ?4, ?5, datetime('now'), datetime('now'))`,
 	)
@@ -278,7 +283,7 @@ instanceRoutes.post("/:agentId/subscribe", async (c) => {
 	// Upsert the subscription relationship row — it's UNIQUE(agent_id, user_id) and
 	// per-(user, agent), not per-instance: a second instance of the same agent
 	// reuses (and reactivates) it. The old one-instance-per-agent 409 masked this.
-	await c.env.DB.prepare(
+	await env.DB.prepare(
 		`INSERT INTO subscriptions (id, user_id, agent_id, status, started_at)
      VALUES (?1, ?2, ?3, 'active', datetime('now'))
      ON CONFLICT(agent_id, user_id) DO UPDATE SET status = 'active', canceled_at = NULL`,
@@ -287,8 +292,8 @@ instanceRoutes.post("/:agentId/subscribe", async (c) => {
 		.run();
 
 	// Initialize the instance's DO — copy template state from the agent's DO
-	const templateDoId = c.env.AGENT.idFromName(agent.id);
-	const templateStub = c.env.AGENT.get(templateDoId);
+	const templateDoId = env.AGENT.idFromName(agent.id);
+	const templateStub = env.AGENT.get(templateDoId);
 	const stateRes = await templateStub.fetch(new Request("https://agent/state"));
 	const templateState = (await stateRes.json()) as Record<string, unknown>;
 
@@ -307,8 +312,8 @@ instanceRoutes.post("/:agentId/subscribe", async (c) => {
 	}
 
 	// Initialize instance DO with template config
-	const instanceDoId = c.env.AGENT.idFromName(instanceId);
-	const instanceStub = c.env.AGENT.get(instanceDoId);
+	const instanceDoId = env.AGENT.idFromName(instanceId);
+	const instanceStub = env.AGENT.get(instanceDoId);
 	await instanceStub.fetch(
 		new Request("https://agent/init", {
 			method: "POST",
@@ -348,28 +353,35 @@ instanceRoutes.post("/:agentId/subscribe", async (c) => {
 	}
 
 	// Track subscription event for analytics
-	await c.env.DB.prepare(
+	await env.DB.prepare(
 		`INSERT INTO usage (id, agent_id, user_id, event, metadata, created_at)
      VALUES (?1, ?2, ?3, 'subscribe', '{}', datetime('now'))`,
 	).bind(crypto.randomUUID(), agent.id, session.uid).run();
 
 	// Notify the agent creator
-	const creator = await c.env.DB.prepare(
+	const creator = await env.DB.prepare(
 		"SELECT owner_id FROM agents WHERE id = ?1",
 	).bind(agent.id).first<{ owner_id: string }>();
 	if (creator && creator.owner_id !== session.uid) {
-		const subscriber = await c.env.DB.prepare(
+		const subscriber = await env.DB.prepare(
 			"SELECT github_login FROM users WHERE id = ?1",
 		).bind(session.uid).first<{ github_login: string }>();
 		await notifyUser(
-			c.env, creator.owner_id, "subscribe",
+			env, creator.owner_id, "subscribe",
 			`New subscriber: ${subscriber?.github_login || "someone"}`,
 			`${subscriber?.github_login || "A user"} subscribed to ${agent.name}.`,
 			deepLinkFor({ kind: "agent", agentId: agent.id }),
 		);
 	}
 
-	return c.json({ instanceId, agentId: agent.id, status: "active" }, 201);
+	return { instanceId, agentId: agent.id, status: "active" };
+}
+
+instanceRoutes.post("/:agentId/subscribe", async (c) => {
+	const session = await requireUser(c);
+	const body = (await c.req.json().catch(() => ({}))) as { displayName?: unknown; idempotencyKey?: unknown };
+	const result = await subscribeToAgent(c.env, session, c.req.param("agentId"), body);
+	return c.json(result, result.idempotent ? 200 : 201);
 });
 
 /**

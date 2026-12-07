@@ -3,7 +3,7 @@
  *
  * It reuses the provider that serves MCP rather than adding a second OAuth server. What is different about this grant:
  *   · the only client is the FreeAppStore backend (a registered, confidential client with one fixed redirect URI); apps never talk to this server;
- *   · the scope is `web.extract` and nothing else; the owner picks the instance on the consent flow, among instances with no connectors;
+ *   · the scope is `web.extract` and nothing else; the owner confirms the Web Lookup agent on the consent flow (created on first Allow);
  *   · the grant is NOT a PAGS session. Its token reaches `/v1/instances/<its instance>/tasks` through {@link appGrantApiHandler}, which forwards to the
  *     PAGS API with a `typ`-pinned grant token that only the API's app-grant gate accepts, and never `/mcp`;
  *   · access ~1 h, refresh 90 d; every refresh asks the API whether the grant still stands, so a revoke ends it at once (`appGrantTokenExchange`, in
@@ -125,7 +125,7 @@ export async function authorizeAppGrant(request: Request, env: LoginEnv, authReq
 		`Allow ${appName} to use your agent`,
 		`    <h1>Allow ${name} to use your agent?</h1>
     <p><strong>${name}</strong> (FreeAppStore, app <code>${escapeHtml(appId)}</code>) wants to run <strong>read-only web lookups</strong> on one of your ProAgentStore agents, up to <strong>${APP_GRANT_DAILY_CAP} a day</strong>.</p>
-    <p class="note">The agent only reads public web pages and hands back text. ${name} gets no access to your account, chat, files, email or other agents, and cannot ask the agent for anything else. You choose the agent after you sign in, and you can revoke this at any time from that agent's connections in the console.</p>
+    <p class="note">The agent only reads public web pages and hands back text. ${name} gets no access to your account, chat, files, email or other agents, and cannot ask the agent for anything else. After you sign in you confirm the agent, and you can revoke this at any time from that agent's connections in the console.</p>
     <form class="actions" method="get" action="/authorize/continue">
       <input type="hidden" name="nonce" value="${escapeHtml(nonce)}">
       <button class="github" type="submit" name="provider" value="github" autofocus>Continue with GitHub</button>
@@ -158,37 +158,55 @@ export async function offerInstances(env: LoginEnv, nonce: string, authReq: AppG
 	if (!claims) return text("This sign-in could not be used for a grant. Start again from the app.", 400);
 	const res = await fetch(`${apiBase(env)}/v1/app-grants/eligible-instances`, { headers: { Authorization: `Bearer ${session}` } }).catch(() => null);
 	if (!res?.ok) return text("ProAgentStore could not list your agents just now. Try again in a moment.", 503);
-	const { instances } = (await res.json()) as { instances: Array<{ id: string; name: string }> };
+	const { instances, machines } = (await res.json()) as { instances: Array<{ id: string; name: string }>; machines?: Array<{ id: string; name: string }> };
 	const name = escapeHtml(authReq.appGrant.appName);
 	await env.OAUTH_KV?.put(`authpick:${nonce}`, JSON.stringify({ authReq, claims: { uid: claims.uid, roles: claims.roles, ...(claims.did ? { did: claims.did } : {}) } } satisfies PickState), { expirationTtl: PICK_TTL_SECONDS });
-	const cancel = `<form method="post" action="/authorize/pick"><input type="hidden" name="nonce" value="${escapeHtml(nonce)}"><button type="submit" name="decision" value="deny">Cancel</button></form>`;
-	if (instances.length === 0) {
+	const nonceField = `<input type="hidden" name="nonce" value="${escapeHtml(nonce)}">`;
+	const cancel = `<form method="post" action="/authorize/pick">${nonceField}<button type="submit" name="decision" value="deny">Cancel</button></form>`;
+	const choose = (label: string, field: string, items: Array<{ id: string; name: string }>) =>
+		items.length === 1
+			? `<p>${label}: <strong>${escapeHtml(items[0].name)}</strong></p><input type="hidden" name="${field}" value="${escapeHtml(items[0].id)}">`
+			: `<label>${label}
+        <select name="${field}">${items.map((i) => `<option value="${escapeHtml(i.id)}">${escapeHtml(i.name)}</option>`).join("")}</select>
+      </label>`;
+	const buttons = `<button class="github" type="submit" name="decision" value="allow" autofocus>Allow</button>
+      <button class="google" type="submit" name="decision" value="deny">Cancel</button>`;
+	if (instances.length > 0) {
 		return page(
-			"No agent available",
-			`    <h1>No agent to use yet</h1>
-    <p>${name} needs a dedicated <strong>Web lookup</strong> agent: an active agent with no connectors, memory or credentials attached. You have none yet. Create one in ProAgentStore, then connect ${name} again.</p>
-    ${cancel}`,
+			"Choose the agent",
+			`    <h1>Allow ${name} to use your Web Lookup agent?</h1>
+    <p><strong>${name}</strong> (FreeAppStore) will be able to run read-only web lookups on your <strong>Web Lookup</strong> agent, up to ${APP_GRANT_DAILY_CAP} a day.</p>
+    <form class="actions" method="post" action="/authorize/pick">
+      ${nonceField}
+      ${choose("Agent", "instance_id", instances)}
+      ${buttons}
+    </form>`,
 		);
 	}
-	const options = instances.map((i) => `<option value="${escapeHtml(i.id)}">${escapeHtml(i.name)}</option>`).join("");
-	return page(
-		"Choose the agent",
-		`    <h1>Which agent should ${name} use?</h1>
-    <p><strong>${name}</strong> (FreeAppStore) will be able to run read-only web lookups on this agent, up to ${APP_GRANT_DAILY_CAP} a day. Only agents with no connectors are listed.</p>
+	if ((machines ?? []).length > 0) {
+		return page(
+			"Set up Web Lookup",
+			`    <h1>Allow ${name} to use a Web Lookup agent?</h1>
+    <p><strong>${name}</strong> (FreeAppStore) will be able to run read-only web lookups, up to ${APP_GRANT_DAILY_CAP} a day, on a <strong>Web Lookup</strong> agent. You do not have one yet: <strong>Allow</strong> creates it for you and runs it on your own computer, in a fresh browser.</p>
     <form class="actions" method="post" action="/authorize/pick">
-      <input type="hidden" name="nonce" value="${escapeHtml(nonce)}">
-      <label>Agent
-        <select name="instance_id">${options}</select>
-      </label>
-      <button class="github" type="submit" name="decision" value="allow" autofocus>Allow</button>
-      <button class="google" type="submit" name="decision" value="deny">Cancel</button>
+      ${nonceField}
+      <input type="hidden" name="provision" value="1">
+      ${choose("Runs on", "machine_id", machines ?? [])}
+      ${buttons}
     </form>`,
+		);
+	}
+	return page(
+		"No computer ready",
+		`    <h1>A computer running ProAgentStore is needed</h1>
+    <p>${name} runs its web lookups in a browser on your own computer, and none of yours is connected and up to date. Install or update the ProAgentStore CLI, run <code>pags up</code> on a computer you leave on, then connect ${name} again. Nothing has been created.</p>
+    ${cancel}`,
 	);
 }
 
 /**
  * Step 3, POST /authorize/pick: the owner's decision. Bound to the browser that started the flow by the same cookie as the sign-in, and single-use. On Allow the
- * grant is recorded on the API (which re-checks that the agent is the owner's and has no connectors), then the library issues the authorization code.
+ * grant is recorded on the API (which re-checks that the agent is the owner's Web Lookup agent with no connectors, and in the first-time case creates and pins it), then the library issues the authorization code.
  */
 export async function pickInstance(request: Request, env: LoginEnv, issuer: string): Promise<Response> {
 	const form = await request.formData().catch(() => null);
@@ -200,13 +218,16 @@ export async function pickInstance(request: Request, env: LoginEnv, issuer: stri
 	const { authReq, claims } = JSON.parse(raw) as PickState;
 	if (form?.get("decision") !== "allow") return deniedRedirect(authReq, issuer);
 	const instanceId = form.get("instance_id");
-	if (typeof instanceId !== "string" || !instanceId || !env.SESSION_SIGNING_KEY) return text("choose an agent");
+	const machineId = form.get("machine_id");
+	const provision = form.get("provision") === "1" && typeof machineId === "string" && machineId !== "";
+	if (!env.SESSION_SIGNING_KEY || (!provision && (typeof instanceId !== "string" || !instanceId))) return text("choose an agent");
 
 	const owner = await signMcpSession(claims, env.SESSION_SIGNING_KEY, 120);
 	const res = await fetch(`${apiBase(env)}/v1/app-grants`, {
 		method: "POST",
 		headers: { Authorization: `Bearer ${owner}`, "Content-Type": "application/json" },
-		body: JSON.stringify({ instance_id: instanceId, app: authReq.appGrant.appId, app_name: authReq.appGrant.appName }),
+		// First time: the API creates the Web Lookup agent on the chosen machine and records the grant in one go. The nonce is the idempotency key.
+		body: JSON.stringify({ ...(provision ? { provision: true, machine_id: machineId, idempotency_key: nonce } : { instance_id: instanceId }), app: authReq.appGrant.appId, app_name: authReq.appGrant.appName }),
 	}).catch(() => null);
 	if (!res) return text("ProAgentStore could not record the grant just now. Try again in a moment.", 503);
 	if (!res.ok) {
