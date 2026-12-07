@@ -7,7 +7,7 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const runner = vi.hoisted(() => ({ fail: false, real: false, created: 0 }));
+const runner = vi.hoisted(() => ({ fail: false, outdated: false, real: false, created: 0 }));
 // #1751's task, stubbed: this is about what a token may reach, not about what a lookup does.
 vi.mock("../lib/web-extract/start.js", () => ({
 	startWebExtract: vi.fn(async (env: unknown, instanceId: string, userId: string, input: unknown) => {
@@ -15,6 +15,7 @@ vi.mock("../lib/web-extract/start.js", () => ({
 		if (runner.real) return (await vi.importActual<typeof import("../lib/web-extract/start.js")>("../lib/web-extract/start.js")).startWebExtract(env as Env, instanceId, userId, input);
 		const { HttpError: Refused } = await import("../lib/auth.js");
 		if (runner.fail) throw new Refused(503, "runner_offline");
+		if (runner.outdated) throw new Refused(409, "runner_outdated");
 		runner.created += 1;
 		return { id: `t${runner.created}`, type: "web.extract", status: "running", input: { instruction: "echo" }, title: "Web lookup", logs: ["internal"], echoed: input };
 	}),
@@ -36,6 +37,7 @@ let d1: RealSchemaD1;
 let kv: Map<string, string>;
 beforeEach(() => {
 	runner.fail = false;
+	runner.outdated = false;
 	runner.real = false;
 	runner.created = 0;
 });
@@ -263,6 +265,17 @@ describe("a paused instance (#1758)", () => {
 		d1.exec("UPDATE agent_instances SET status = 'active' WHERE id = 'web'");
 		expect((await req("POST", "/v1/instances/web/tasks", headers, extract)).status).toBe(202);
 		expect((await req("GET", "/v1/app-grants/self", headers)).body.usedToday).toBe(1);
+	});
+});
+
+describe("a runner without the network guard (#1759)", () => {
+	it("passes runner_outdated through as a 409 and counts nothing", async () => {
+		const { env, req } = setup();
+		const { headers } = await granted(env);
+		runner.outdated = true;
+		const refused = await req("POST", "/v1/instances/web/tasks", headers, extract);
+		expect([refused.status, refused.body.error]).toEqual([409, "runner_outdated"]);
+		expect((await req("GET", "/v1/app-grants/self", headers)).body.usedToday).toBe(0);
 	});
 });
 

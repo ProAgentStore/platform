@@ -7,6 +7,8 @@
  * a rename cannot leave the grant allowing one name while the route enforces another.
  */
 export const WEB_EXTRACT_TASK_TYPE = "web.extract" as const;
+/** The runner capability that says the connect-time network guard is present (#1759); a runner without it is `runner_outdated` for this task. */
+export const WEB_EXTRACT_NETGUARD_CAPABILITY = "web.extract.netguard" as const;
 
 export const WEB_EXTRACT_LIMITS = {
 	/** Caller input, in UTF-8 bytes. Refused past the limit, never cut. */

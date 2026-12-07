@@ -149,3 +149,12 @@ export async function setWebExtractGuard(context: BrowserContext, on: boolean, r
 	state.on = on;
 	state.report = report;
 }
+
+/**
+ * Why this browser may not run a `web.extract` lookup, or null (#1759). Chromium only: WebKit on macOS does not send loopback
+ * traffic through the connect-time proxy, so the guard would not hold there, and Firefox is not covered either.
+ */
+export function webExtractEngineProblem(engine: string | undefined, launch?: { active: boolean; browserType: string }): string | null {
+	if (engine === "firefox" || engine === "webkit" || (launch?.active && launch.browserType !== "chromium")) return "BLOCKED by the runner — a web.extract lookup runs only on Chromium, never WebKit or Firefox.";
+	return null;
+}

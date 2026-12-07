@@ -30,7 +30,7 @@ import { BrowserSessions } from "./browser-sessions.js";
 import { ResumeFiles } from "./resume-files.js";
 import { createLocalApplyTakeoverAdapter, isLocalApplyTakeover } from "./local-apply/takeover-adapter.js";
 import { WEB_EXTRACT_TASK_TYPE, WORKFLOW_DRIVEN_TASKS } from "./task-types.js";
-import { WEB_EXTRACT_ALLOWED_ACTIONS, publicWebUrlProblem, setWebExtractGuard } from "./web-extract-sandbox.js";
+import { WEB_EXTRACT_ALLOWED_ACTIONS, publicWebUrlProblem, setWebExtractGuard, webExtractEngineProblem } from "./web-extract-sandbox.js";
 import { SITE_BUILDER_TASK_TYPE, SiteBuilderRuntime } from "./site-builder/runtime.js";
 import { WorkPower } from "./work-power.js";
 import { actionsRunnerBusy } from "./coding/actions-runner.js";
@@ -62,6 +62,7 @@ const CAPABILITIES: RunnerCapability[] = [
 	"native.preflight",
 	"native.read",
 	"native.act",
+	"web.extract.netguard",
 ];
 /** How many times a task may attempt an action before handing off to a human. */
 export const MAX_AUTONOMOUS_ATTEMPTS = 3;
@@ -1018,6 +1019,8 @@ export class LocalRunner {
 
 	/** The profile rule, checked where the task is created AND where it acts: ephemeral, or nothing runs. */
 	private requireWebExtractProfile(): void {
+		const engineProblem = webExtractEngineProblem(this.browsers.current.engine, this.browsers.current.launch);
+		if (engineProblem) throw new RunnerInputError(engineProblem);
 		if (this.browsers.current.profilePolicy !== "ephemeral") throw new RunnerInputError("BLOCKED by the runner — a web.extract lookup needs a fresh throwaway browser profile, and this request did not set one. Update the CLI and try again.");
 	}
 

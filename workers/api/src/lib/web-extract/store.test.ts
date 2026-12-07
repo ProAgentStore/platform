@@ -92,6 +92,16 @@ describe("fresh throwaway profile on every web.extract dispatch (#1751)", () => 
 		expect((await browserSettingsForDispatch(env, "i", "other", "/browser/act", null, "0.4.250", { taskId: id })).browserProfilePolicy).not.toBe("ephemeral");
 	});
 
+	it("always dispatches Chromium, whatever engine the instance is set to (#1759): never WebKit or Firefox", async () => {
+		const id = await newRun();
+		for (const engine of ["webkit", "firefox", "chrome", "msedge"]) {
+			d1.exec(`UPDATE agent_instances SET config = '{"browserProfilePolicy":"persistent","browserEngine":"${engine}"}' WHERE id = 'i'`);
+			expect((await browserSettingsForDispatch(env, "i", "u", "/tasks", null, "0.4.268", { type: "web.extract", input: {} })).browserEngine, engine).toBe("chromium");
+			expect((await browserSettingsForDispatch(env, "i", "u", "/browser/act", null, "0.4.268", { taskId: id })).browserEngine, engine).toBe("chromium");
+			expect((await browserSettingsForDispatch(env, "i", "u", "/tasks", null, "0.4.268", { type: "browser.task", input: {} })).browserEngine, engine).toBe(engine);
+		}
+	});
+
 	it("never goes out as the legacy (real-profile) path, and refuses a runner too old to honour the setting", async () => {
 		// No browser settings at all on the instance: an ordinary task would take the runner's legacy
 		// profile. A web.extract task must still be told ephemeral.

@@ -10,7 +10,9 @@ export type RunnerCapability =
 	| "native.preflight"
 	// #1057 slice 2: answers the native READ routes (running apps, accessibility tree, Maestro devices and hierarchy).
 	| "native.read"
-	| "native.act";
+	| "native.act"
+	// #1759: the connect-time network guard (web-extract-proxy.ts) is present, so web.extract may be started here.
+	| "web.extract.netguard";
 
 export type TaskStatus =
 	| "queued"

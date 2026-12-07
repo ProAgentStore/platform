@@ -124,7 +124,15 @@ describe("web.extract in the runner: fresh profile, task type (#1751)", () => {
 
 	it("advertises the task type and treats it as workflow-driven", () => {
 		expect(runner.capabilities().taskTypes).toContain("web.extract");
+		expect(runner.capabilities().capabilities).toContain("web.extract.netguard"); // #1759: what the API requires before it starts a lookup
 		expect(WORKFLOW_DRIVEN_TASKS.has("web.extract")).toBe(true);
+	});
+
+	it("never runs on WebKit or Firefox, whatever engine the session was told to use (#1759)", async () => {
+		const create = (engine: string) => runner.browsers.run("agent", "headless", true, async () => runner.createTask({ type: "web.extract", input: { instruction: "x" } }), true, { engine, profilePolicy: "ephemeral" });
+		await expect(create("webkit")).rejects.toThrow(/only on Chromium/);
+		await expect(create("firefox")).rejects.toThrow(/only on Chromium/);
+		await expect(create("chromium")).resolves.toMatchObject({ type: "web.extract" });
 	});
 
 	it("refuses to create the task unless the browser session was told to use a fresh throwaway profile", async () => {

@@ -7,7 +7,7 @@
  *   2. the instance must be active: a paused or cancelled one refuses (409 `instance_paused`, #1758);
  *   3. the account's spend pool must have room (429 `account_spend_limit`);
  *   4. a local runner must be attached — otherwise fail fast with `runner_offline`, never queue;
- *   5. the runner must know this task type (an older runner would not sandbox it);
+ *   5. the runner must know this task type and advertise the connect-time network guard (an older one would not sandbox it);
  *   6. claim the instance's single run slot;
  *   7. open the run's own spend pool and its `agent_loop_runs` row (what `stop_work` and pausing the instance reach), create the runner task and start the Workflow that drives it.
  *
@@ -23,7 +23,7 @@ import { touchInstanceActivity } from "../instance-config.js";
 import { isActiveInstanceStatus } from "../trigger-eligibility.js";
 import { callRuntime, isRecord, mirrorRuntimeTasks, requireLiveRuntime, runtimeJson } from "../../routes/instances-runtime.js";
 import type { Env } from "../../types.js";
-import { WEB_EXTRACT_LIMITS, WEB_EXTRACT_TASK_TYPE } from "./constants.js";
+import { WEB_EXTRACT_LIMITS, WEB_EXTRACT_NETGUARD_CAPABILITY, WEB_EXTRACT_TASK_TYPE } from "./constants.js";
 import { schemaProblem } from "./schema.js";
 import type { WebExtractJob } from "./loop.js";
 import { bindWebExtractRun, claimWebExtractRun, dropWebExtractClaim, finishWebExtractRun } from "./store.js";
@@ -66,12 +66,15 @@ export async function startWebExtract(env: Env, instanceId: string, userId: stri
 	}
 
 	// An older runner does not know the task type and so would not enforce its sandbox: fail closed.
+	// So does one without the connect-time network guard (#1759): it only has the by-name check, which DNS rebinding gets past. Advertised as a capability flag, not inferred from a version.
 	let taskTypes: unknown = null;
+	let capabilities: unknown = null;
 	try {
 		const res = await callRuntime(env, runtime, "/capabilities");
-		if (res.ok) taskTypes = ((await runtimeJson(res)) as { taskTypes?: unknown }).taskTypes;
+		if (res.ok) ({ taskTypes, capabilities } = (await runtimeJson(res)) as { taskTypes?: unknown; capabilities?: unknown });
 	} catch { /* an unanswered probe is "not known to support it" */ }
 	if (!Array.isArray(taskTypes) || !taskTypes.includes(WEB_EXTRACT_TASK_TYPE)) throw new HttpError(409, "runner_outdated");
+	if (!Array.isArray(capabilities) || !capabilities.includes(WEB_EXTRACT_NETGUARD_CAPABILITY)) throw new HttpError(409, "runner_outdated");
 
 	const claimId = await claimWebExtractRun(env, instanceId, userId);
 	if (!claimId) throw new HttpError(409, "A web lookup is already running on this agent.");

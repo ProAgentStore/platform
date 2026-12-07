@@ -3,7 +3,7 @@ import { realSchemaD1, type RealSchemaD1 } from "../d1-sqlite.js";
 import { HttpError } from "../auth.js";
 import type { Env } from "../../types.js";
 
-const runtime = vi.hoisted(() => ({ live: true, taskTypes: ["echo", "web.extract"] as unknown, calls: [] as Array<{ path: string; init?: RequestInit }>, n: 0 }));
+const runtime = vi.hoisted(() => ({ live: true, taskTypes: ["echo", "web.extract"] as unknown, capabilities: ["browser.playwright", "web.extract.netguard"] as unknown, calls: [] as Array<{ path: string; init?: RequestInit }>, n: 0 }));
 vi.mock("../../routes/instances-runtime.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../routes/instances-runtime.js")>()),
 	requireLiveRuntime: async () => {
@@ -12,7 +12,7 @@ vi.mock("../../routes/instances-runtime.js", async (importOriginal) => ({
 	},
 	callRuntime: async (_env: Env, _row: unknown, path: string, init?: RequestInit) => {
 		runtime.calls.push({ path, init });
-		if (path === "/capabilities") return Response.json({ taskTypes: runtime.taskTypes });
+		if (path === "/capabilities") return Response.json({ taskTypes: runtime.taskTypes, capabilities: runtime.capabilities });
 		if (path === "/tasks") return Response.json({ id: `task_${++runtime.n}`, type: "web.extract", status: "running" });
 		return Response.json({ ok: true });
 	},
@@ -32,6 +32,7 @@ beforeEach(() => {
 	created.length = 0;
 	runtime.live = true;
 	runtime.taskTypes = ["echo", "web.extract"];
+	runtime.capabilities = ["browser.playwright", "web.extract.netguard"];
 	runtime.calls = [];
 	runtime.n = 0;
 	env = { DB: d1.DB, WEB_EXTRACT: { create: async (o: unknown) => { created.push(o); return { id: "wf" }; } } } as unknown as Env;
@@ -73,6 +74,17 @@ describe("starting a web.extract run (#1751)", () => {
 		runtime.taskTypes = undefined;
 		await expect(startWebExtract(env, "i", "u", INPUT)).rejects.toMatchObject({ message: "runner_outdated" });
 		expect(runtime.calls.some((c) => c.path === "/tasks")).toBe(false);
+	});
+
+	it("refuses a runner that lacks the connect-time network guard (#1759): runner_outdated, no task, nothing claimed", async () => {
+		for (const caps of [["browser.playwright"], undefined, "web.extract.netguard"]) {
+			runtime.capabilities = caps;
+			await expect(startWebExtract(env, "i", "u", INPUT)).rejects.toMatchObject({ status: 409, message: "runner_outdated" });
+		}
+		expect(runtime.calls.some((c) => c.path === "/tasks")).toBe(false);
+		expect(created).toEqual([]);
+		expect(await d1.DB.prepare("SELECT COUNT(*) AS n FROM web_extract_runs").first()).toEqual({ n: 0 });
+		expect(await d1.DB.prepare("SELECT COUNT(*) AS n FROM agent_loop_runs").first()).toEqual({ n: 0 });
 	});
 
 	it("starts one run: no approval is ever requested, the workflow gets the validated job, the answer is polled by id", async () => {

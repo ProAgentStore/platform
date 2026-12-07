@@ -66,7 +66,9 @@ export async function browserSettingsForDispatch(env: Env, instanceId: string, u
 	// A web.extract run ALWAYS gets a fresh throwaway profile, whatever the instance is set to: never the
 	// seeded copy of the owner's Chrome, never a persistent one (#1751). Decided by the cloud, per dispatch.
 	const sandboxed = await isWebExtractDispatch(env, instanceId, uid, path, body);
-	const { mode, engine, websiteAccess } = settings.effective;
+	const { mode, websiteAccess } = settings.effective;
+	// ...and always Chromium, whatever the instance's engine is set to: the connect-time network guard does not hold on WebKit (loopback bypasses the proxy on macOS) and Firefox is not covered (#1759).
+	const engine = sandboxed ? "chromium" as const : settings.effective.engine;
 	const profile = sandboxed ? "ephemeral" as const : settings.effective.profile;
 	const requiredCli = sandboxed && compareVersions(settings.requiredCli, BROWSER_SETTINGS_MIN_CLI) < 0 ? BROWSER_SETTINGS_MIN_CLI : settings.requiredCli;
 	const websiteWire = await withWebsiteDecisions(env, uid, instanceId, websiteAccess);
