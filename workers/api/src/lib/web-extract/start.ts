@@ -4,11 +4,12 @@
  *
  * Order matters and every step before the browser is a refusal that costs nothing:
  *   1. validate the input (caps in bytes, refused never cut; the schema must be one we can enforce);
- *   2. the account's spend pool must have room (429 `account_spend_limit`);
- *   3. a local runner must be attached — otherwise fail fast with `runner_offline`, never queue;
- *   4. the runner must know this task type (an older runner would not sandbox it);
- *   5. claim the instance's single run slot;
- *   6. open the run's own spend pool and its `agent_loop_runs` row (what `stop_work` and pausing the instance reach), create the runner task and start the Workflow that drives it.
+ *   2. the instance must be active: a paused or cancelled one refuses (409 `instance_paused`, #1758);
+ *   3. the account's spend pool must have room (429 `account_spend_limit`);
+ *   4. a local runner must be attached — otherwise fail fast with `runner_offline`, never queue;
+ *   5. the runner must know this task type (an older runner would not sandbox it);
+ *   6. claim the instance's single run slot;
+ *   7. open the run's own spend pool and its `agent_loop_runs` row (what `stop_work` and pausing the instance reach), create the runner task and start the Workflow that drives it.
  *
  * No approval step exists on this path: `requiresApproval` is never read from the request. That is
  * only acceptable because of the sandbox (`sandbox.ts`, and the runner's own copy of it).
@@ -19,6 +20,7 @@ import { accountCeilingRefusal, openBudget } from "../delegation-budget-store.js
 import { clipMarked } from "../clip-marked.js";
 import { logEvent } from "../events.js";
 import { touchInstanceActivity } from "../instance-config.js";
+import { isActiveInstanceStatus } from "../trigger-eligibility.js";
 import { callRuntime, isRecord, mirrorRuntimeTasks, requireLiveRuntime, runtimeJson } from "../../routes/instances-runtime.js";
 import type { Env } from "../../types.js";
 import { WEB_EXTRACT_LIMITS, WEB_EXTRACT_TASK_TYPE } from "./constants.js";
@@ -46,6 +48,10 @@ export function parseWebExtractInput(input: unknown): WebExtractJob {
 
 export async function startWebExtract(env: Env, instanceId: string, userId: string, input: unknown): Promise<Record<string, unknown>> {
 	const job = parseWebExtractInput(input);
+
+	// Pause is the owner's emergency stop and covers new runs too (#1758). Read fresh; a failed read is not a pause (same rule as the driver gate). Anything not active, i.e. paused or cancelled, refuses.
+	const row = await env.DB.prepare("SELECT status FROM agent_instances WHERE id = ?1 AND user_id = ?2").bind(instanceId, userId).first<{ status: string | null }>().catch(() => null);
+	if (row && !isActiveInstanceStatus(row.status)) throw new HttpError(409, "instance_paused");
 
 	// Refused before anything is opened or counted (#1754). The same account backstop every other autonomous run draws on.
 	const spendRefusal = await accountCeilingRefusal(env, userId);

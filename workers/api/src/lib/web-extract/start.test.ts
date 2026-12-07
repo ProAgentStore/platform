@@ -124,6 +124,18 @@ describe("web.extract spend pool and stop (#1754)", () => {
 		expect(await d1.DB.prepare("SELECT COUNT(*) AS n FROM web_extract_runs").first()).toEqual({ n: 0 });
 	});
 
+	it("refuses a new run on a paused or cancelled instance with instance_paused, then starts again after resume (#1758)", async () => {
+		for (const stopped of ["paused", "canceled"]) {
+			d1.exec(`UPDATE agent_instances SET status = '${stopped}' WHERE id = 'i'`);
+			await expect(startWebExtract(env, "i", "u", INPUT)).rejects.toMatchObject({ status: 409, message: "instance_paused" });
+		}
+		expect(runtime.calls).toEqual([]);
+		expect(created).toEqual([]);
+		for (const t of ["agent_loop_runs", "web_extract_runs"]) expect(await d1.DB.prepare(`SELECT COUNT(*) AS n FROM ${t}`).first()).toEqual({ n: 0 });
+		d1.exec("UPDATE agent_instances SET status = 'active' WHERE id = 'i'");
+		await expect(startWebExtract(env, "i", "u", INPUT)).resolves.toMatchObject({ id: "task_1", status: "running" });
+	});
+
 	it("closes the run row when the workflow cannot start", async () => {
 		const failing = { ...env, WEB_EXTRACT: { create: async () => { throw new Error("no workflow"); } } } as unknown as Env;
 		await expect(startWebExtract(failing, "i", "u", INPUT)).rejects.toThrow("no workflow");

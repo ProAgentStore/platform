@@ -7,10 +7,12 @@
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const runner = vi.hoisted(() => ({ fail: false, created: 0 }));
+const runner = vi.hoisted(() => ({ fail: false, real: false, created: 0 }));
 // #1751's task, stubbed: this is about what a token may reach, not about what a lookup does.
 vi.mock("../lib/web-extract/start.js", () => ({
-	startWebExtract: vi.fn(async (_env: unknown, _instanceId: string, _userId: string, input: unknown) => {
+	startWebExtract: vi.fn(async (env: unknown, instanceId: string, userId: string, input: unknown) => {
+		// #1758: the pause refusal is #1751's own, so that one test runs the real start (it refuses before it touches a runner).
+		if (runner.real) return (await vi.importActual<typeof import("../lib/web-extract/start.js")>("../lib/web-extract/start.js")).startWebExtract(env as Env, instanceId, userId, input);
 		const { HttpError: Refused } = await import("../lib/auth.js");
 		if (runner.fail) throw new Refused(503, "runner_offline");
 		runner.created += 1;
@@ -34,6 +36,7 @@ let d1: RealSchemaD1;
 let kv: Map<string, string>;
 beforeEach(() => {
 	runner.fail = false;
+	runner.real = false;
 	runner.created = 0;
 });
 afterEach(() => d1?.close());
@@ -244,6 +247,22 @@ describe("the daily cap", () => {
 		expect(runner.created).toBe(2);
 		// reads are not runs
 		expect((await req("GET", "/v1/instances/web/tasks/t1", headers)).status).toBe(200);
+	});
+});
+
+describe("a paused instance (#1758)", () => {
+	it("refuses a new run with instance_paused, passes it through and counts nothing", async () => {
+		const { env, req } = setup();
+		const { headers } = await granted(env);
+		d1.exec("UPDATE agent_instances SET status = 'paused' WHERE id = 'web'");
+		runner.real = true;
+		const refused = await req("POST", "/v1/instances/web/tasks", headers, extract);
+		expect([refused.status, refused.body.error]).toEqual([409, "instance_paused"]);
+		expect((await req("GET", "/v1/app-grants/self", headers)).body.usedToday).toBe(0);
+		runner.real = false;
+		d1.exec("UPDATE agent_instances SET status = 'active' WHERE id = 'web'");
+		expect((await req("POST", "/v1/instances/web/tasks", headers, extract)).status).toBe(202);
+		expect((await req("GET", "/v1/app-grants/self", headers)).body.usedToday).toBe(1);
 	});
 });
 
