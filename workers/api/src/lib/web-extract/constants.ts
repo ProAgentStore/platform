@@ -40,6 +40,7 @@ export type WebExtractError =
 	| "budget_steps"
 	| "budget_spend"
 	| "budget_pool"
+	| "provider_content_filter"
 	| "blocked"
 	| "no_result"
 	| "schema_mismatch"

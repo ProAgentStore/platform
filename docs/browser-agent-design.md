@@ -307,6 +307,12 @@ and `schema`. The system prompt contains no caller text.
 instance. A schema-invalid answer is sent back twice, then the run fails (`schema_mismatch`); there is no free-text
 fallback. `sources` is cut to pages the run actually opened, and at least one is required.
 
+**Provider content refusals (#1767).** A recognized provider content-filter refusal ends the lookup as
+`failed` with `error: "provider_content_filter"` and a fixed safe reason. It is resolved inside the decision step,
+so Workflow retries cannot repeat the refused inference. No provider switch or prompt repair is attempted.
+`steps` includes the refused decision and `visited` retains pages already opened; `sources` stays empty and
+no result is returned because extraction did not finish successfully. Existing terminal runs are not rewritten.
+
 **Spend pool and stop (#1754).** Every run opens its own pool (`openBudget`) and each model call reserves and settles
 against it (`withinBudget`), so it counts toward the account's rolling 24h ceilings like any other autonomous run. Those
 ceilings only refuse when `BUDGET_ENFORCE` is on (#485); then a new run is refused up front with `429

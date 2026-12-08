@@ -8,13 +8,14 @@
  * sentence are ours, constant, and outside every fence (F2): no caller text is ever interpolated
  * into them.
  */
+import { providerErrorKind } from "../provider-error-kind.js";
 import { runUserWorkersAi } from "../user-ai.js";
 import { clipMarked } from "../clip-marked.js";
 import { FENCE_TAG, fenceUntrusted } from "../untrusted-fence.js";
 import type { UsageContext } from "../usage.js";
 import type { Env } from "../../types.js";
 import type { WebExtractDeps, WebExtractJob, WebExtractPage } from "./loop.js";
-import { toolCallToDecision, WEB_EXTRACT_TOOLS, type WebExtractDecision } from "./sandbox.js";
+import { toolCallToDecision, WEB_EXTRACT_TOOLS } from "./sandbox.js";
 
 const MAX_PAGE_CHARS = 40_000;
 const MAX_LOG = 30;
@@ -63,16 +64,23 @@ export async function decideWebExtract(
 	userId: string,
 	p: Parameters<WebExtractDeps["decide"]>[0],
 	usageCtx: UsageContext,
-): Promise<{ decision: WebExtractDecision; usage?: { input: number; output: number } }> {
-	const res = (await runUserWorkersAi(env, userId, "claude-sonnet-4-6", {
-		messages: [
-			{ role: "system", content: WEB_EXTRACT_SYSTEM_PROMPT },
-			{ role: "user", content: webExtractUserMessage(p) },
-		],
-		tools: WEB_EXTRACT_TOOLS,
-		timeoutMs: 60_000,
-		maxTokens: DECIDE_MAX_TOKENS,
-	}, usageCtx)) as { response?: string; tool_calls?: Array<{ name: string; arguments: Record<string, unknown> }>; usage?: { input: number; output: number } };
+): ReturnType<WebExtractDeps["decide"]> {
+	let res: { tool_calls?: Array<{ name: string; arguments: Record<string, unknown> }>; usage?: { input: number; output: number } };
+	try {
+		res = (await runUserWorkersAi(env, userId, "claude-sonnet-4-6", {
+			messages: [
+				{ role: "system", content: WEB_EXTRACT_SYSTEM_PROMPT },
+				{ role: "user", content: webExtractUserMessage(p) },
+			],
+			tools: WEB_EXTRACT_TOOLS,
+			timeoutMs: 60_000,
+			maxTokens: DECIDE_MAX_TOKENS,
+		}, usageCtx)) as typeof res;
+	} catch (error) {
+		// Resolve INSIDE the Workflow step: an expected policy refusal must never trigger its retry.
+		if (providerErrorKind(error) === "content_filter") return { providerRefusal: "content_filter", decision: { kind: "refused", reason: "Provider content filter" } };
+		throw error;
+	}
 
 	const call = res.tool_calls?.[0];
 	if (!call) return { decision: { kind: "refused", reason: "You must call exactly one tool." }, usage: res.usage };

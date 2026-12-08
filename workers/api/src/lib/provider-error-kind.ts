@@ -20,11 +20,12 @@
  *   rate_limit   a throttle; it reopens by itself.
  *   model_access the key is valid but cannot reach the model asked for (404).
  *   server       the provider failed (5xx, including 529 overloaded) — a retry may succeed.
+ *   content_filter the provider blocked content under its policy — never retried.
  *   other        a refusal that is none of the above (a malformed request, an unclassified 4xx).
  */
-export type ProviderErrorKind = "credit" | "credentials" | "rate_limit" | "model_access" | "server" | "other";
+export type ProviderErrorKind = "credit" | "credentials" | "rate_limit" | "model_access" | "server" | "content_filter" | "other";
 
-const KINDS: ReadonlySet<string> = new Set<ProviderErrorKind>(["credit", "credentials", "rate_limit", "model_access", "server", "other"]);
+const KINDS: ReadonlySet<string> = new Set<ProviderErrorKind>(["credit", "credentials", "rate_limit", "model_access", "server", "content_filter", "other"]);
 
 const TAG = /\[provider-error:([a-z_]+)\]/;
 
@@ -62,12 +63,18 @@ export function isCreditBalanceMessage(message: string): boolean {
 	return m.includes("credit balance") || m.includes("insufficient_funds") || m.includes("insufficient credit");
 }
 
+/** A provider-authored policy refusal, read only at the adapter seam (#1767). */
+export function isContentFilterMessage(message: string): boolean {
+	return /blocked by content filtering policy|\bcontent_filter(?:ed|ing)?\b/i.test(message);
+}
+
 /**
  * Anthropic's refusal, by status and its own sentence. The credit sentence is read BEFORE the status: a balance failure must not be filed
  * as a bad key even when it arrives on a 401/403, because the two send the owner to different pages and only one of them is a top-up.
  */
 export function classifyAnthropicError(input: { status: number; message: string }): ProviderErrorKind {
 	const { status, message } = input;
+	if (isContentFilterMessage(message)) return "content_filter";
 	if (status === 402 || isCreditBalanceMessage(message)) return "credit";
 	if (status === 401 || status === 403) return "credentials";
 	if (status === 404) return "model_access";

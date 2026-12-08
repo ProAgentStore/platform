@@ -19,7 +19,7 @@ import { AnthropicStreamAssembler, AnthropicStreamError, type AnthropicMessageBo
 import { type CacheBudget, MAX_CACHE_BREAKPOINTS, anthropicSystemBlocks, anthropicUserBlocks, normalizeForAnthropic } from "./anthropic-prompt.js";
 import { keyHint } from "./key-hint.js";
 import { type ProviderAdapter, type ProviderErrorWire, providerFacts } from "./provider-adapter.js";
-import { classifyAnthropicError, type ProviderErrorKind } from "./provider-error-kind.js";
+import { classifyAnthropicError, isContentFilterMessage, providerErrorTag, type ProviderErrorKind } from "./provider-error-kind.js";
 import { type StreamDeadlines, type StreamPhase, streamPhaseSuffix } from "./stream-phase.js";
 import { UserAiProviderError } from "./user-ai-errors.js";
 
@@ -105,6 +105,9 @@ function asProviderError(err: unknown, meta?: { provider: string; model: string 
 	// The provider stopping mid-reply — a tool call whose arguments stopped arriving, or a dropped stream
 	// with no output cap (#907) — is marked as such IN THE MESSAGE, the part that survives a step boundary.
 	if (err instanceof AnthropicStreamError) {
+		if (isContentFilterMessage(err.message)) {
+			return Object.assign(new UserAiProviderError(`Anthropic: Content blocked by the provider content filter.${providerErrorTag("content_filter")}`, 502, undefined, undefined, false, "content_filter"), meta);
+		}
 		return new UserAiProviderError(`Anthropic: ${err.message}${err.marker ? ` ${err.marker}` : ""}`, 502, undefined, undefined, true);
 	}
 	// The runtime's own abort, raised by a socket we cancelled or one the provider dropped. It says
@@ -317,7 +320,7 @@ export const anthropicAdapter: ProviderAdapter<string, AnthropicRequest, Anthrop
 			// A 5xx (including 529 `overloaded_error`) is the provider saying "not me, not now" — worth one immediate retry (#518). A 4xx is
 			// not: a bad key, a model the key cannot reach, or a rate limit are all still true a second later, and 429 in particular wants a
 			// backoff this path does not have.
-			retryable: res.status >= 500,
+			retryable: kind !== "content_filter" && res.status >= 500,
 		};
 	},
 
