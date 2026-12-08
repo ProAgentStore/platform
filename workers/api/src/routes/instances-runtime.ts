@@ -10,6 +10,8 @@ import { normalizeRunnerNode, relayNameForInstance, type RuntimeRow } from "../l
 import { getBoundRunnerConn } from "../lib/runner-client.js";
 import { isOrphanedByRunnerReconnect, ORPHANABLE_TASK_TYPES, orphanedTaskReason } from "../lib/runtime-task-ownership.js";
 import { taskColumnTimestamp, taskTimestamp } from "../lib/runtime-task-time.js";
+import { syncFinishedWebExtractTasks, withWebExtractTaskState } from "../lib/web-extract/task-mirror.js";
+import { WEB_EXTRACT_TASK_TYPE } from "../lib/web-extract/constants.js";
 export { taskColumnTimestamp, taskTimestamp } from "../lib/runtime-task-time.js";
 export { normalizeRunnerNode, relayNameForInstance } from "../lib/runtime-nodes.js";
 import type { Env } from "../types.js";
@@ -270,7 +272,7 @@ export async function mirrorRuntimeTask(
 ): Promise<void> {
 	const id = taskId(task);
 	if (!id) return;
-	task = withoutBrokerCredential(task);
+	task = withoutBrokerCredential(await withWebExtractTaskState(env, instanceId, userId, task));
 	const type = typeof task.type === "string" ? task.type.slice(0, 120) : "task";
 	const status = typeof task.status === "string" ? task.status.slice(0, 80) : "queued";
 	const createdAt = taskColumnTimestamp(task.createdAt ?? task.created_at);
@@ -286,6 +288,7 @@ export async function mirrorRuntimeTask(
 	)
 		.bind(id, instanceId, userId, type, status, safeJsonStringify(task), createdAt, updatedAt)
 		.run();
+	if (type === WEB_EXTRACT_TASK_TYPE) await syncFinishedWebExtractTasks(env, { taskId: id, instanceId, userId });
 	if (type.startsWith("browser.") || type === "job.apply_agent") {
 		const runtime = await getLiveRuntime(env, instanceId, userId).catch(() => null);
 		await refreshBrowserEvidence(env, { userId, instanceId, subjectKind: "runtime_task", subjectId: id }, runtime ? (path, body) => callRuntime(env, runtime, path, { method: "POST", body: JSON.stringify(body) }, { timeoutMs: BROWSER_EVIDENCE_TIMEOUT_MS }) : null).catch(() => undefined);

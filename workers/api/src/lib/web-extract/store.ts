@@ -9,6 +9,7 @@ import { clipMarked } from "../clip-marked.js";
 import { sqlTime } from "../sql-time.js";
 import type { Env } from "../../types.js";
 import { WEB_EXTRACT_LIMITS, WEB_EXTRACT_TASK_TYPE, type WebExtractError, type WebExtractStatus } from "./constants.js";
+import { syncFinishedWebExtractTasks } from "./task-mirror.js";
 
 interface RunRow {
 	id: string;
@@ -83,9 +84,10 @@ export async function isWebExtractRun(env: Env, instanceId: string, userId: stri
  */
 export async function claimWebExtractRun(env: Env, instanceId: string, userId: string): Promise<string | null> {
 	const now = sqlTime();
-	await env.DB.prepare(
+	const stale = await env.DB.prepare(
 		"UPDATE web_extract_runs SET status = 'failed', error = 'failed', reason = 'The lookup stopped reporting and was closed.', updated_at = ?1, finished_at = ?1 WHERE instance_id = ?2 AND status IN ('queued', 'running') AND updated_at < ?3",
 	).bind(now, instanceId, sqlTime(Date.now() - STALE_RUN_MS)).run();
+	if (stale.meta?.changes) await syncFinishedWebExtractTasks(env, { instanceId, userId });
 	const id = `web-extract-claim_${crypto.randomUUID()}`;
 	try {
 		await env.DB.prepare(
@@ -132,6 +134,7 @@ export async function finishWebExtractRun(env: Env, taskId: string, run: Finishe
 	await env.DB.prepare(
 		"UPDATE web_extract_runs SET status = ?1, result = ?2, sources = ?3, visited = ?4, error = ?5, reason = ?6, steps = ?7, updated_at = ?8, finished_at = ?8 WHERE id = ?9 AND status IN ('queued', 'running')",
 	).bind(run.status, run.result ? JSON.stringify(run.result) : null, JSON.stringify(run.sources), JSON.stringify(run.visited), run.error ?? null, run.reason ? clipMarked(run.reason, 500, { within: true }) : null, run.steps, now, taskId).run();
+	await syncFinishedWebExtractTasks(env, { taskId });
 }
 
 /** Results are kept only briefly: drop runs past their retention. Cron. */

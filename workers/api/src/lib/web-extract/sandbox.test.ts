@@ -85,7 +85,7 @@ describe("web.extract sandbox: what the model can reach (#1751)", () => {
 describe("web.extract imports nothing that could act (#1751)", () => {
 	const dir = join(__dirname);
 	const workflow = join(__dirname, "..", "..", "workflows", "web-extract.ts");
-	const files = ["sandbox.ts", "loop.ts", "decide.ts", "schema.ts", "store.ts", "start.ts", "constants.ts"].map((f) => join(dir, f)).concat(workflow);
+	const files = ["sandbox.ts", "loop.ts", "decide.ts", "schema.ts", "store.ts", "task-mirror.ts", "start.ts", "constants.ts"].map((f) => join(dir, f)).concat(workflow);
 	const imports = (file: string) => [...readFileSync(file, "utf8").matchAll(/(?:from|import)\s+["']([^"']+)["']/g)].map((m) => m[1]);
 
 	// What a read-only lookup must never be able to reach: text entry and forms are runner-side, but

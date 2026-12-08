@@ -22,6 +22,7 @@ import { finishLoopRun } from "./agent-loop-store.js";
 import { closeFailedBrowserTask, markBrowserTaskResumed } from "./browser-task-close.js";
 import { closeWorkCards, setWorkCardProgress, upsertWorkCard } from "./work-card.js";
 import { mirrorRuntimeTask, mirroredRuntimeTasks, mirrorRuntimeEvent } from "../routes/instances-runtime.js";
+import { bindWebExtractRun, claimWebExtractRun, finishWebExtractRun } from "./web-extract/store.js";
 import type { Env } from "../types.js";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -125,6 +126,24 @@ describe("#634 — instance_runtime_tasks.updated_at is one ordering, not two", 
 		await closeWorkCards(env, "i1", "u1", ["c1"], "completed");
 		expect(offenders(d1, "instance_runtime_tasks", "updated_at")).toEqual([]);
 		d1.close();
+	});
+
+	it("a completed web.extract writes SQL column time and ISO board time (#1763)", async () => {
+		const { d1, env } = fixture();
+		try {
+			const claim = await claimWebExtractRun(env, "i1", "u1");
+			await bindWebExtractRun(env, claim as string, "lookup");
+			await mirrorRuntimeTask(env, "i1", "u1", { id: "lookup", type: "web.extract", status: "running" });
+			d1.exec("UPDATE instance_runtime_tasks SET updated_at='2001-01-01T00:00:00.000Z' WHERE id='lookup'");
+			await finishWebExtractRun(env, "lookup", { status: "completed", sources: [], steps: 1, visited: [] });
+			const row = d1.sqlite.prepare("SELECT status,payload,updated_at FROM instance_runtime_tasks WHERE id='lookup'").get() as { status: string; payload: string; updated_at: string };
+			expect(row.status).toBe("completed");
+			expect(offenders(d1, "instance_runtime_tasks", "updated_at")).toEqual([]);
+			const payload = JSON.parse(row.payload) as { updatedAt: string; completedAt: string };
+			expect(payload.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+			expect(payload.completedAt).toBe(payload.updatedAt);
+			expect(sqlTime(Date.parse(payload.updatedAt))).toBe(row.updated_at);
+		} finally { d1.close(); }
 	});
 
 	it.each([
@@ -339,7 +358,7 @@ describe("the writer census", () => {
 		return out;
 	}
 
-	it("is fourteen statements across nine files, and every one of them is accounted for", () => {
+	it("is fifteen statements across ten files, and every one of them is accounted for", () => {
 		const found = writerFiles();
 		expect(
 			[...new Set(found.map((f) => f.file))].sort(),
@@ -352,13 +371,14 @@ describe("the writer census", () => {
 			"lib/loop-drivers.ts",
 			// #864: settles a ticket-queue run's `ticket.run` row when the run ends. Driven above.
 			"lib/run-events.ts",
+			"lib/web-extract/task-mirror.ts",
 			"lib/work-card.ts",
 			"routes/instances-apply.ts",
 			"routes/instances-browse.ts",
 			"routes/instances-runtime.ts",
 			"routes/instances-tasks.ts",
 		]);
-		expect(found).toHaveLength(14);
+		expect(found).toHaveLength(15);
 	});
 
 	it("every writer that BINDS a timestamp names a producer from sql-time.ts", () => {
