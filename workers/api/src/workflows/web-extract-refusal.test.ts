@@ -22,7 +22,7 @@ beforeEach(async () => {
 	vi.clearAllMocks();
 	db = realSchemaD1();
 	seedTenant(db, { userId: "owner", instanceIds: ["instance"] });
-	env = { DB: db.DB } as Env;
+	env = { DB: db.DB } as unknown as Env;
 	const claim = await claimWebExtractRun(env, "instance", "owner");
 	await bindWebExtractRun(env, claim as string, "task");
 	db.exec("INSERT INTO instance_runtime_tasks(id,instance_id,user_id,type,status,payload,created_at,updated_at) VALUES ('task','instance','owner','web.extract','running','{}',datetime('now'),datetime('now'))");
