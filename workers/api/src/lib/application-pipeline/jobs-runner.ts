@@ -207,7 +207,7 @@ async function raiseApproval(env: Env, run: RunRow, why: string): Promise<boolea
 
 async function raiseQuestions(env: Env, run: RunRow, questions: string[]): Promise<Array<{ decision_id: string; question: string }>> {
 	const raised: Array<{ decision_id: string; question: string }> = [];
-	for (const question of questions.map((q) => q.trim()).filter(Boolean).slice(0, 20)) {
+	for (const question of questions.map((q) => q.trim()).filter((q, i) => q && i < 20)) {
 		const out = await jobs(env, whoOf(run), "raise_decision", {
 			application_id: run.jobs_application_id, kind: "question", title: clipMarked(question, 300, { within: true }),
 			context: "The Runner met this question on the employer's form and has no saved answer for it. Answer it here; the run continues with your answer.",
@@ -407,7 +407,7 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		const pinned = docs.pinned;
 		const decidedAnswers = await jobs(env, who, "list_decisions", { status: "decided", kind: "question", application_id: applicationId, limit: 20 });
 		const answers = (decidedAnswers.ok ? rowsOf(decidedAnswers.data) : [])
-			.filter((d) => text(d.title) && text(d.decision)).map((d) => ({ decision_id: text(d.decision_id), question: text(d.title).slice(0, 300), answer: text(d.decision).slice(0, 2000) }));
+			.filter((d) => text(d.title) && text(d.decision)).map((d) => ({ decision_id: text(d.decision_id), question: text(d.title), answer: text(d.decision) }));
 		const runId = crypto.randomUUID();
 		const version = Number(app.version) || 1;
 		const ownerFacts = await ownerFactsSnapshot(ownerFactValues, { instanceId: who.instanceId, applicationId, runId }, now);
@@ -585,7 +585,7 @@ async function resumeIfAnswered(env: Env, run: RunRow, runtime: NonNullable<Awai
 	if (answers.some((a) => !a.d || !text(a.d.decision))) return;
 	// The application was blocked by the question; it is being filled again.
 	await jobs(env, who, "upsert_application", { application_id: run.jobs_application_id, status: "filling", block_reason: "", agent_label: RUNNER_AGENT_LABEL });
-	const res = await callRuntime(env, runtime, LOCAL_APPLY_RESUME_PATH, { method: "POST", body: JSON.stringify({ runId: run.id, answers: answers.map((a) => ({ question: a.w.question, answer: text(a.d!.decision).slice(0, 2000) })), allowDomains: [], ...(run.pause_key ? { expectedAnswerPauseKey: run.pause_key } : {}) }) }).catch(() => null);
+	const res = await callRuntime(env, runtime, LOCAL_APPLY_RESUME_PATH, { method: "POST", body: JSON.stringify({ runId: run.id, answers: answers.map((a) => ({ question: a.w.question, answer: text(a.d!.decision) })), allowDomains: [], ...(run.pause_key ? { expectedAnswerPauseKey: run.pause_key } : {}) }) }).catch(() => null);
 	if (!res?.ok) return; // the runner did not take them; asked again next sweep
 	await env.DB.prepare("UPDATE jobs_apply_runs SET status = 'running', waiting_decisions = NULL, pause_key = NULL, updated_at = ?2 WHERE id = ?1 AND status = 'waiting_answer'").bind(run.id, now).run();
 	for (const a of answers) await jobs(env, who, "resolve_decision", { decision_id: a.w.decision_id, resolution: `Given to the running Runner (run ${run.id}).`, agent_label: RUNNER_AGENT_LABEL });
