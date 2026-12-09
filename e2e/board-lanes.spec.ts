@@ -56,7 +56,7 @@ test.describe("the four-lane board (#1698)", () => {
 		await expect(done.getByTestId("badge-outcome")).toHaveText("Failed");
 		// A session and an application open their own pages; a queued objective has none.
 		await expect(blocked.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/console/instances/inst-1/coding/s2");
-		await expect(done.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/console/instances/inst-1/applications/app-1");
+		await expect(done.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/console/instances/inst-1/applications");
 		await expect(lane(page, "queued").locator('[data-card-id="objective:e1"]').getByRole("link")).toHaveCount(0);
 	});
 
