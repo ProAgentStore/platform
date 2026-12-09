@@ -622,7 +622,7 @@ async function resumeIfAnswered(env: Env, run: RunRow, runtime: NonNullable<Awai
 const signInRunOf = (run: RunRow, status: "running" | "paused", pause: Rec): ApplyRun => ({
 	id: run.id, instanceId: run.instance_id, applicationId: run.jobs_application_id, status,
 	policy: parse<ApplyRunPolicy>(run.policy, {} as ApplyRunPolicy),
-	pause: status === "paused" ? { reason: "login_required", ...(text(pause.domain) ? { domain: text(pause.domain).slice(0, 253) } : {}) } : null,
+	pause: status === "paused" ? { reason: "login_required", ...(text(pause.domain) && text(pause.domain).length <= 253 ? { domain: text(pause.domain) } : {}) } : null,
 	trace: [], runnerSeq: run.runner_seq, lastSyncedAt: run.last_synced_at, createdAt: run.created_at,
 } as unknown as ApplyRun);
 
