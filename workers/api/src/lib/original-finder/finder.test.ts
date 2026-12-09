@@ -13,6 +13,7 @@ const runs = new Map<string, Run>();
 const started = vi.hoisted(() => ({ objectives: [] as string[], next: "started" as "started" | "offline" | "refused" | "busy", d1: null as null | { exec: (sql: string) => void } }));
 const jobs = vi.hoisted(() => ({ calls: [] as Array<{ tool: string; args: Record<string, unknown> }>, fail: false }));
 
+import { shapedOutcome } from "../__tests__/jobs-contract.js";
 vi.mock("../local-browser/start.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../local-browser/start.js")>()),
 	startLocalBrowserRun: async (_e: unknown, instanceId: string, userId: string, input: { objective: string; requestId: string }) => {
@@ -34,7 +35,7 @@ vi.mock("../jobs-app.js", async (importOriginal) => ({
 	callJobsTool: async (_e: unknown, _w: unknown, tool: string, args: Record<string, unknown>) => {
 		jobs.calls.push({ tool, args });
 		if (jobs.fail) return { ok: false, reason: "failed", detail: "Jobs is down" };
-		return tool === "get_my_lead_by_url" ? { ok: true, data: [{ id: "jl-1", status: "new" }] } : { ok: true };
+		return shapedOutcome("jobs", tool, args, tool === "get_my_lead_by_url" ? { ok: true, data: [{ id: "jl-1", status: "new" }] } : { ok: true });
 	},
 }));
 

@@ -13,6 +13,7 @@ const runs = new Map<string, Run>();
 const jobs = vi.hoisted(() => ({ calls: [] as Array<{ tool: string; args: Record<string, unknown> }>, fail: false, leadStatus: "new" }));
 const events = vi.hoisted(() => [] as Array<{ eventType: string; payload: Record<string, unknown> }>);
 
+import { shapedOutcome } from "./__tests__/jobs-contract.js";
 vi.mock("./local-browser/start.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./local-browser/start.js")>()),
 	startLocalBrowserRun: async () => {
@@ -31,9 +32,10 @@ vi.mock("./jobs-app.js", async (importOriginal) => ({
 	callJobsTool: async (_e: unknown, _w: unknown, tool: string, args: Record<string, unknown>) => {
 		jobs.calls.push({ tool, args });
 		if (jobs.fail) return { ok: false, reason: "failed", detail: "Jobs is down" };
-		if (tool === "find_my_application") return { ok: true, data: [{ applied: 0, matches: "[]", on_site: "[]" }] };
-		if (tool === "upsert_application") return { ok: true, data: [{ id: "app-1", status: "new", version: 1 }] };
-		return tool === "get_my_lead_by_url" ? { ok: true, data: [{ id: "jl-1", status: jobs.leadStatus }] } : { ok: true };
+		const out = tool === "find_my_application" ? { ok: true as const, data: [{ applied: 0, matches: "[]", on_site: "[]" }] }
+			: tool === "upsert_application" ? { ok: true as const, data: [{ id: "app-1", status: "new", version: 1 }] }
+			: tool === "get_my_lead_by_url" ? { ok: true as const, data: [{ id: "jl-1", status: jobs.leadStatus }] } : { ok: true as const };
+		return shapedOutcome("jobs", tool, args, out);
 	},
 }));
 vi.mock("./connections.js", async (importOriginal) => ({

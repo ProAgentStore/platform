@@ -28,7 +28,7 @@
  */
 import type { Env } from "../../types.js";
 import { sha256Hex } from "../../agent-storage-utils.js";
-import { appAccountProblem, callAppTool, CV_MCP_URL, JOBS_MCP_URL, jobsApplicationUrl } from "../jobs-app.js";
+import { appAccountProblem, appRows, callAppTool, CV_MCP_URL, JOBS_MCP_URL, jobsApplicationUrl } from "../jobs-app.js";
 import { hasMcpConsent, normalizeMcpEndpoint } from "../mcp-consent.js";
 import { capabilitiesForInstance } from "../agent-capabilities.js";
 import { instancePreferencesFor } from "../instance-preferences.js";
@@ -99,18 +99,8 @@ const NEEDED_GRANTS: ReadonlyArray<readonly [string, string]> = [
 const jobs = (env: Env, who: Who, tool: string, args: Record<string, unknown>) => callAppTool(env, who, JOBS_MCP_URL, tool, args);
 const cv = (env: Env, who: Who, tool: string, args: Record<string, unknown>) => callAppTool(env, who, CV_MCP_URL, tool, args);
 
-/** Rows carrying `key`, whether Jobs answered flat rows or one {rows} object per statement. */
-function rowsWith(data: unknown, key: string): Rec[] {
-	const out: Rec[] = [];
-	const walk = (v: unknown) => {
-		if (Array.isArray(v)) return v.forEach(walk);
-		const r = rec(v);
-		if (text(r[key])) out.push(r);
-		else if (Array.isArray(r.rows)) walk(r.rows);
-	};
-	walk(data);
-	return out;
-}
+/** The rows of a Jobs answer that carry `key` (a batch tool answers {results: [{rows, meta}, ...]}; see appRows). */
+const rowsWith = (data: unknown, key: string): Rec[] => appRows(data).filter((r) => text(r[key]));
 type Rec = Record<string, unknown>;
 
 /** Does this Runner hold every grant the pipeline needs, and can its owner's account reach the apps? Null when it can. */
@@ -175,13 +165,25 @@ interface RunRow {
 	authorization_id: string | null; continue_delivered: number; directives: string; pause_key: string | null; waiting_decisions: string | null;
 	max_minutes: number; runner_seq: number; last_synced_at: number | null; lease_renewed_at: number; created_at: number;
 }
-type Directives = Record<string, { directive: SupervisorDirectiveKind; delivered: boolean; refused?: boolean }>;
+type Directives = Record<string, { directive: SupervisorDirectiveKind; delivered: boolean; refused?: boolean; raised?: boolean }>;
 const RUN_COLUMNS = "id, instance_id, user_id, jobs_application_id, lease_id, status, application_version, resume_sha256, cover_letter_sha256, policy, gate_id, authorization_id, continue_delivered, directives, pause_key, waiting_decisions, max_minutes, runner_seq, last_synced_at, lease_renewed_at, created_at";
 const whoOf = (run: RunRow): Who => ({ userId: run.user_id, instanceId: run.instance_id });
 const parse = <T,>(s: string | null, fallback: T): T => { try { return s ? (JSON.parse(s) as T) : fallback; } catch { return fallback; } };
 
-const release = (env: Env, who: Who, run: Pick<RunRow, "jobs_application_id" | "lease_id">, outcome: "done" | "requeue" | "failed", note?: string) =>
-	run.lease_id ? releaseLeasedApplication(env, who, RUNNER_AGENT_LABEL, run.jobs_application_id, run.lease_id, outcome, note) : Promise.resolve(null);
+/**
+ * Give an application back at the end of a run. A run that waited on the owner's answer holds no lease (Jobs released it when the
+ * question was raised) but put the application back in `filling`, which nothing would ever return to the queue: so a failed or
+ * requeued run writes the status itself, and only while the application is still ours (`filling`, no one else's live lease).
+ */
+async function release(env: Env, who: Who, run: Pick<RunRow, "jobs_application_id" | "lease_id">, outcome: "done" | "requeue" | "failed", note?: string) {
+	if (run.lease_id) return releaseLeasedApplication(env, who, RUNNER_AGENT_LABEL, run.jobs_application_id, run.lease_id, outcome, note);
+	if (outcome === "done") return null;
+	const now = callRows(await jobs(env, who, "get_my_application", { application_id: run.jobs_application_id }))[0];
+	if (!now || text(now.status) !== "filling" || (text(now.lease_id) && Number(now.lease_until) > Date.now())) return null;
+	const out = await jobs(env, who, "upsert_application", { application_id: run.jobs_application_id, status: outcome === "failed" ? "failed" : "materials_ready", block_reason: outcome === "failed" ? clipMarked(note ?? "The run failed.", 2000, { within: true }) : "", agent_label: RUNNER_AGENT_LABEL });
+	if (!out.ok) await setProblem(env, who, { problem: failedWith(out, "jobs").problem, detail: `The run ended (${outcome}) but Jobs refused the status write, so ${run.jobs_application_id} stays in filling. ${out.detail}` }, Date.now());
+	return out;
+}
 const note = (env: Env, who: Who, applicationId: string, kind: string, summary: string, detail?: Rec) =>
 	jobs(env, who, "record_application_event", { application_id: applicationId, kind, summary: clipMarked(summary, 300, { within: true }), ...(detail ? { detail: JSON.stringify(detail) } : {}), agent_label: RUNNER_AGENT_LABEL });
 
@@ -201,8 +203,10 @@ async function raiseApproval(env: Env, run: RunRow, why: string): Promise<boolea
 		context: clipMarked(`${why}\n\nThe Runner filled the form and stopped before the final submit. Nothing has been sent. Approving lets the Runner submit once, with exactly the documents shown on the application.`, 2000, { within: true }),
 		dedupe_key: `approve_submission:${run.jobs_application_id}:${run.id}`, agent_label: RUNNER_AGENT_LABEL,
 	});
-	if (out.ok) await dropLease(env, run);
-	return out.ok;
+	// Jobs answers the decision's row; none means it refused (the application is gone or not the caller's), so no lease was released.
+	const raised = out.ok && rowsWith(out.data, "decision_id").length > 0;
+	if (raised) await dropLease(env, run);
+	return raised;
 }
 
 async function raiseQuestions(env: Env, run: RunRow, questions: string[]): Promise<Array<{ decision_id: string; question: string }>> {
@@ -282,8 +286,10 @@ async function refuseSubmit(env: Env, run: RunRow, runtime: NonNullable<Awaited<
 	// A live review lease refuses `request_review` (it is already waiting for an owner), so it is stopped instead.
 	const directive: SupervisorDirectiveKind = liveReview ? "stop" : "request_review";
 	await setDirective({ directive, delivered: false, refused: true });
-	await raiseApproval(env, run, why);
-	if (await sendDirective(env, run, runtime, checkpointId, directive)) await setDirective({ directive, delivered: true, refused: true });
+	const raised = await raiseApproval(env, run, why);
+	const delivered = await sendDirective(env, run, runtime, checkpointId, directive);
+	// An approval Jobs did not take is raised again when the run settles; the owner must always end up with one.
+	if (delivered || raised) await setDirective({ directive, delivered, refused: true, raised });
 	await env.DB.prepare("UPDATE jobs_apply_runs SET updated_at = ?2 WHERE id = ?1").bind(run.id, now).run();
 }
 
@@ -353,6 +359,8 @@ type Tick = Omit<Extract<JobsRunnerTick, { outcome: "paused" }>, "summary"> | { 
 
 async function tick(env: Env, target: { instance_id: string; user_id: string }, now: number): Promise<Tick> {
 	const who: Who = { userId: target.user_id, instanceId: target.instance_id };
+	// The lease taken by this tick until a run row owns it: a throw in between must hand the application back, never strand it.
+	let held: { applicationId: string; leaseId: string } | null = null;
 	try {
 		const caps = await capabilitiesForInstance(env, who.instanceId, who.userId);
 		if (caps?.runtime !== "local_apply") return { outcome: "refused", detail: "This agent is not an Application Runner." };
@@ -387,8 +395,13 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		}
 		const applicationId = text(app.id);
 		const leaseId = text(app.lease_id);
+		held = { applicationId, leaseId };
 		const link = jobsApplicationUrl(applicationId);
-		const block = (reason: string, question: string) => jobs(env, who, "upsert_application", { application_id: applicationId, status: "blocked", block_reason: reason, questions: JSON.stringify([question]), agent_label: RUNNER_AGENT_LABEL, lease_id: leaseId });
+		// A write Jobs never took (an outage) must not leave the lease held: the application goes back to the queue.
+		const block = async (reason: string, question: string) => {
+			const out = await jobs(env, who, "upsert_application", { application_id: applicationId, status: "blocked", block_reason: reason, questions: JSON.stringify([question]), agent_label: RUNNER_AGENT_LABEL, lease_id: leaseId });
+			if (!out.ok) await release(env, who, { jobs_application_id: applicationId, lease_id: leaseId }, "requeue", question);
+		};
 		const url = text(app.original_url) || text(app.source_url);
 		const host = hostOfUrl(url);
 		if (!host || !text(app.title)) {
@@ -443,7 +456,8 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		};
 		await env.DB.prepare("INSERT INTO jobs_apply_runs (id, instance_id, user_id, jobs_application_id, lease_id, status, application_version, resume_sha256, cover_letter_sha256, policy, gate_id, max_minutes, lease_renewed_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7, ?8, ?9, ?1, ?10, ?11, ?11, ?11)")
 			.bind(runId, who.instanceId, who.userId, applicationId, leaseId, version, pinned.resume, pinned.cover, JSON.stringify({ toolAccess: settings.toolAccess, escalationLevel: settings.escalationLevel }), settings.maxMinutes, now).run();
-		const end = async (status: "failed" | "released", error: string, outcome: "requeue" | "failed") => {
+		held = null; // the run row owns the lease: the sweep renews it and releases it on every exit
+const end = async (status: "failed" | "released", error: string, outcome: "requeue" | "failed") => {
 			await finish(env, { id: runId }, status, error, now);
 			await release(env, who, { jobs_application_id: applicationId, lease_id: leaseId }, outcome, error);
 		};
@@ -466,7 +480,9 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		await clearProblem(env, who);
 		return { outcome: "started", applicationId, runId, link };
 	} catch (err) {
-		return { outcome: "paused", ...(await setProblem(env, who, { problem: "jobs_unavailable", detail: err instanceof Error ? err.message : String(err) }, now)) };
+		const detail = err instanceof Error ? err.message : String(err);
+		if (held) await release(env, who, { jobs_application_id: held.applicationId, lease_id: held.leaseId }, "requeue", `The Runner stopped before starting: ${detail}`);
+		return { outcome: "paused", ...(await setProblem(env, who, { problem: "jobs_unavailable", detail }, now)) };
 	}
 }
 
@@ -481,6 +497,15 @@ export async function startFillTrigger(env: Env, target: { instance_id: string; 
 }
 
 // ---- the per-minute sync -------------------------------------------------------------------------------------
+
+/**
+ * A status write under this run's lease (Jobs releases the lease with it). False only when Jobs could not take it (an outage): the caller
+ * retries on the next sweep. A write Jobs answered with no row means the lease is no longer ours, so there is nothing left to write.
+ */
+const writeApplication = async (env: Env, run: Pick<RunRow, "user_id" | "instance_id" | "jobs_application_id" | "lease_id">, fields: Rec): Promise<boolean> =>
+	(await jobs(env, whoOf(run as RunRow), "upsert_application", { application_id: run.jobs_application_id, ...fields, agent_label: RUNNER_AGENT_LABEL, ...(run.lease_id ? { lease_id: run.lease_id } : {}) })).ok;
+const blockApplication = (env: Env, run: Pick<RunRow, "user_id" | "instance_id" | "jobs_application_id" | "lease_id">, reason: string, questions: string[]) =>
+	writeApplication(env, run, { status: "blocked", block_reason: reason, questions: JSON.stringify(questions) });
 
 /** Close an open claim: a submit that may have happened is `unconfirmed`, one that cannot have is `not_submitted`. */
 async function closeClaim(env: Env, run: RunRow, result: "submitted" | "not_submitted" | "unconfirmed", submittedUrl?: string, why?: string): Promise<boolean> {
@@ -520,8 +545,8 @@ async function settle(env: Env, run: RunRow, rawResult: unknown, now: number): P
 		// Recorded only for a submit PAGS gated: a claim this run holds, whose gate the runner reported.
 		const gated = claimed && [run.gate_id, run.authorization_id].includes(r.submitted.gateId) && r.submissionVerification !== "unverified";
 		if (!(await closeClaim(env, run, gated ? "submitted" : "unconfirmed", gated ? r.submitted.url : undefined, gated ? undefined : "The runner reported a submission that could not be verified."))) return false;
-		if (!claimed) await jobs(env, who, "upsert_application", { application_id: id, status: "blocked", block_reason: "submit_state_unknown", questions: JSON.stringify(["The runner reported a submission this run had no claim for. Check the employer's site before anything else is done."]), agent_label: RUNNER_AGENT_LABEL, ...(run.lease_id ? { lease_id: run.lease_id } : {}) });
-		else if (gated) {
+		if (!claimed) { if (!(await blockApplication(env, run, "submit_state_unknown", ["The runner reported a submission this run had no claim for. Check the employer's site before anything else is done."]))) return false; }
+else if (gated) {
 			await note(env, who, id, "submitted", "Submitted by the Runner", { url: r.submitted.url, at: r.submitted.at, run_id: run.id, authorization_id: run.authorization_id });
 			await release(env, who, run, "done");
 		}
@@ -530,8 +555,8 @@ async function settle(env: Env, run: RunRow, rawResult: unknown, now: number): P
 	}
 	if (r.outcome === "blocked" && r.blockReason === "submit_unconfirmed") {
 		// The click happened, the page did not confirm it. Jobs blocks the application and raises "Was this sent?".
-		if (!claimed) await jobs(env, who, "upsert_application", { application_id: id, status: "blocked", block_reason: "submit_state_unknown", questions: JSON.stringify(r.questions?.length ? r.questions : ["A submit may have been sent without a claim. Check the employer's site."]), agent_label: RUNNER_AGENT_LABEL, ...(run.lease_id ? { lease_id: run.lease_id } : {}) });
-		else if (!(await closeClaim(env, run, "unconfirmed", undefined, r.summary))) return false;
+		if (!claimed) { if (!(await blockApplication(env, run, "submit_state_unknown", r.questions?.length ? r.questions : ["A submit may have been sent without a claim. Check the employer's site."]))) return false; }
+else if (!(await closeClaim(env, run, "unconfirmed", undefined, r.summary))) return false;
 		await finish(env, run, "blocked", "submit_unconfirmed", now);
 		return true;
 	}
@@ -550,24 +575,25 @@ async function settle(env: Env, run: RunRow, rawResult: unknown, now: number): P
 	}
 	if (r.outcome === "awaiting_review" || refused) {
 		// Jobs already shows an approval (raised at the refused claim); a review that ended on its own gets one now.
-		if (!refused && !(await raiseApproval(env, run, "The form was filled and checked, and is waiting for your go-ahead."))) return false;
+		const unraised = refused && Object.values(directives).some((d) => d.refused && !d.raised);
+		if ((!refused || unraised) && !(await raiseApproval(env, run, refused ? "Jobs refused the submit claim for this application." : "The form was filled and checked, and is waiting for your go-ahead."))) return false;
 		await finish(env, run, "awaiting_review", null, now);
 		return true;
 	}
 	if (r.blockReason === "missing_answer" || r.blockReason === "screening_ambiguity" || (r.blockReason === "incomplete" && r.questions?.length)) {
 		// A question only the owner can answer: it is raised in Jobs and the application waits there; the answer restarts the run.
 		const raised = await raiseQuestions(env, run, r.questions ?? []);
-		if (!raised.length) { await jobs(env, who, "upsert_application", { application_id: id, status: "blocked", block_reason: r.blockReason, questions: JSON.stringify(r.questions ?? []), agent_label: RUNNER_AGENT_LABEL, ...(run.lease_id ? { lease_id: run.lease_id } : {}) }); }
+		if (!raised.length && !(await blockApplication(env, run, r.blockReason ?? "missing_answer", r.questions ?? []))) return false;
 		await finish(env, run, "blocked", r.blockReason ?? "missing_answer", now);
 		return true;
 	}
 	if (r.blockReason === "job_unavailable") {
-		await jobs(env, who, "upsert_application", { application_id: id, status: "archived", block_reason: "job_unavailable", agent_label: RUNNER_AGENT_LABEL, ...(run.lease_id ? { lease_id: run.lease_id } : {}) });
-		await finish(env, run, "completed", "job_unavailable", now);
+		if (!(await writeApplication(env, run, { status: "archived", block_reason: "job_unavailable" }))) return false;
+await finish(env, run, "completed", "job_unavailable", now);
 		return true;
 	}
-	await jobs(env, who, "upsert_application", { application_id: id, status: "blocked", block_reason: r.blockReason ?? "incomplete", questions: JSON.stringify(r.questions ?? []), agent_label: RUNNER_AGENT_LABEL, ...(run.lease_id ? { lease_id: run.lease_id } : {}) });
-	await finish(env, run, "blocked", r.blockReason ?? "incomplete", now);
+	if (!(await blockApplication(env, run, r.blockReason ?? "incomplete", r.questions ?? []))) return false;
+await finish(env, run, "blocked", r.blockReason ?? "incomplete", now);
 	return true;
 }
 
@@ -649,8 +675,8 @@ async function syncRun(env: Env, run: RunRow, now: number): Promise<void> {
 			await callRuntime(env, runtime, LOCAL_APPLY_CANCEL_PATH, { method: "POST", body: JSON.stringify({ runId: run.id }) }).catch(() => null);
 			const why = `The run stopped at a ${reason.replace(/_/g, " ")} that only you can handle. Nothing was sent.`;
 			if (current.authorization_id && !(await closeClaim(env, current, current.continue_delivered ? "unconfirmed" : "not_submitted", undefined, why))) return;
-			await jobs(env, who, "upsert_application", { application_id: run.jobs_application_id, status: "blocked", block_reason: reason, questions: JSON.stringify([why]), agent_label: RUNNER_AGENT_LABEL, ...(current.lease_id ? { lease_id: current.lease_id } : {}) });
-			await finish(env, current, "blocked", reason, now);
+			if (!(await blockApplication(env, current, reason, [why]))) return;
+await finish(env, current, "blocked", reason, now);
 		}
 		return;
 	}

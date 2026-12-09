@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realSchemaD1, seedTenant, type RealSchemaD1 } from "../d1-sqlite.js";
 import { jobsPipelineProblems } from "./jobs-tailor.js";
 import { fillFromJobsQueue, pinDocuments, startFillTrigger, syncJobsRunnerRuns } from "./jobs-runner.js";
+import { shapedOutcome } from "../__tests__/jobs-contract.js";
 import type { Env } from "../../types.js";
 
 type Out = { ok: true; data?: unknown } | { ok: false; reason: "failed" | "no_grant" | "not_connected"; detail: string };
@@ -24,7 +25,7 @@ vi.mock("../jobs-app.js", async (orig) => ({
 	callAppTool: async (_env: unknown, _who: unknown, url: string, tool: string, args: Record<string, unknown>) => {
 		const app = url.endsWith("/cv") ? "cv" : "jobs";
 		calls.push({ app, tool, args });
-		return app === "cv" ? cvAnswer(tool) : jobs(tool, args);
+		return shapedOutcome(app, tool, args, app === "cv" ? cvAnswer(tool) : jobs(tool, args));
 	},
 }));
 vi.mock("../mcp-consent.js", async (orig) => ({ ...(await orig<typeof import("../mcp-consent.js")>()), hasMcpConsent: async () => granted }));
@@ -405,5 +406,85 @@ describe("start_application_fill", () => {
 	it("a tailor's materials_ready event starts nothing: the queue is the Jobs app's", async () => {
 		expect(await startFillTrigger(env, target, event)).toMatchObject({ outcome: "moved_to_jobs" });
 		expect(calls).toEqual([]);
+	});
+});
+
+describe("the lease on every exit path (#1776)", () => {
+	it("a throw between the claim and the run row hands the application back instead of stranding it", async () => {
+		jobs = (tool, a) => { if (tool === "list_decisions" && a.kind === "question") throw new Error("boom"); return jobsBackend(tool, a); };
+		expect(await fillFromJobsQueue(env, target, 1_000)).toMatchObject({ outcome: "paused", problem: "jobs_unavailable" });
+		expect(of("release_application")[0].args).toMatchObject({ application_id: "app-1", lease_id: "lease-1", outcome: "requeue" });
+		expect(count("jobs_apply_runs")).toBe(0);
+	});
+
+	it("a block Jobs never took (an outage) returns the lease to the queue", async () => {
+		cvAnswer = (tool) => (tool === "get_document" ? rows([{ kind: "resume", content_md: `${RESUME} (edited)` }, { kind: "cover_letter", content_md: COVER }]) : none);
+		jobs = (tool, a) => (tool === "upsert_application" ? { ok: false, reason: "failed", detail: "HTTP 503" } : jobsBackend(tool, a));
+		await fillFromJobsQueue(env, target, 1_000);
+		expect(of("release_application")[0].args).toMatchObject({ lease_id: "lease-1", outcome: "requeue" });
+	});
+
+	it("a release that answers no row while the lease is still held is a visible problem", async () => {
+		runtimeAnswer = () => Response.json({ error: "already filling 1 application(s)" }, { status: 409 });
+		jobs = (tool, a) => (tool === "release_application" ? none : jobsBackend(tool, a));
+		world.app.lease_id = "lease-1";
+		await fillFromJobsQueue(env, target, 1_000);
+		const [problem] = await jobsPipelineProblems(env, "u1");
+		expect(problem.detail).toContain("returned no row");
+		expect(problem.detail).toContain("app-1");
+	});
+
+	it("a result Jobs could not take is retried by the next sweep: the run stays open and nothing is lost", async () => {
+		await fillFromJobsQueue(env, target, 1_000);
+		runtimeAnswer = ended(RESULT({ outcome: "blocked", blockReason: "incomplete" }));
+		jobs = (tool, a) => (tool === "upsert_application" ? { ok: false, reason: "failed", detail: "HTTP 503" } : jobsBackend(tool, a));
+		await syncJobsRunnerRuns(env, 25, 2_000);
+		expect(run()).toMatchObject({ status: "running" });
+		jobs = jobsBackend;
+		await syncJobsRunnerRuns(env, 25, 3_000);
+		expect(run()).toMatchObject({ status: "blocked", error: "incomplete" });
+	});
+
+	it("a refused claim whose approval Jobs did not take is raised again when the run settles", async () => {
+		await fillFromJobsQueue(env, target, 1_000);
+		let down = true;
+		jobs = (tool, a) => (tool === "raise_decision" && down ? { ok: false, reason: "failed", detail: "HTTP 503" } : jobsBackend(tool, a));
+		runtimeAnswer = paused(submitCheckpoint());
+		await syncJobsRunnerRuns(env, 25, 2_000);
+		expect(directives().map((d) => d.directive)).toEqual(["request_review"]);
+		down = false;
+		runtimeAnswer = ended(RESULT({ outcome: "awaiting_review" }));
+		await syncJobsRunnerRuns(env, 25, 3_000);
+		expect(world.decisions).toHaveLength(1);
+		expect(run()).toMatchObject({ status: "awaiting_review" });
+	});
+
+	it("a run that waited for an answer holds no lease, so ending it writes the status itself: failed, or back in the queue", async () => {
+		await fillFromJobsQueue(env, target, 1_000);
+		const pause = { reason: "missing_answer", handoffRequestId: "pk1", answerWait: { kind: "final_review", expiresAt: Date.now() + 600_000, budgetMs: 600_000, questions: ["Notice period?"] } };
+		runtimeAnswer = paused(pause);
+		await syncJobsRunnerRuns(env, 25, 2_000);
+		Object.assign(world.decisions[0], { status: "decided", decision: "Four weeks." });
+		await syncJobsRunnerRuns(env, 25, 4_000);
+		expect(world.app).toMatchObject({ status: "filling", lease_id: null });
+		calls.length = 0;
+		runtimeAnswer = ended(RESULT({ outcome: "failed", error: "The form crashed." }));
+		await syncJobsRunnerRuns(env, 25, 5_000);
+		expect(of("release_application")).toEqual([]);
+		expect(of("upsert_application")[0].args).toMatchObject({ application_id: "app-1", status: "failed", block_reason: "The form crashed." });
+		expect(run()).toMatchObject({ status: "failed" });
+	});
+
+	it("a run that was lost after its wait is requeued, but never an application that is not in filling any more", async () => {
+		await fillFromJobsQueue(env, target, 1_000);
+		runtimeAnswer = paused({ reason: "missing_answer", handoffRequestId: "pk1", answerWait: { kind: "final_review", expiresAt: Date.now() + 600_000, budgetMs: 600_000, questions: ["Notice period?"] } });
+		await syncJobsRunnerRuns(env, 25, 2_000);
+		Object.assign(world.decisions[0], { status: "decided", decision: "Four weeks." });
+		await syncJobsRunnerRuns(env, 25, 4_000);
+		runtimeAnswer = () => Response.json({ error: "gone" }, { status: 404 });
+		calls.length = 0;
+		await syncJobsRunnerRuns(env, 25, 5_000);
+		expect(of("upsert_application")[0].args).toMatchObject({ application_id: "app-1", status: "materials_ready" });
+		expect(run()).toMatchObject({ status: "released" });
 	});
 });

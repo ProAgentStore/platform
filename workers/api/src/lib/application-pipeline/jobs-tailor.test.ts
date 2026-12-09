@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realSchemaD1, seedTenant, type RealSchemaD1 } from "../d1-sqlite.js";
 import { generateMaterials, jobsPipelineProblems, syncJobsTailorRuns, tailorFromJobsQueue } from "./jobs-tailor.js";
 import { pipelineHealthFrom } from "../applications/pipeline-health.js";
+import { shapedOutcome } from "../__tests__/jobs-contract.js";
 import type { Env } from "../../types.js";
 
 type Out = { ok: true; data?: unknown } | { ok: false; reason: "failed" | "no_grant" | "not_connected"; detail: string };
@@ -19,7 +20,8 @@ vi.mock("../jobs-app.js", async (orig) => ({
 	appAccountProblem: async () => null,
 	callAppTool: async (_env: unknown, _who: unknown, url: string, tool: string, args: Record<string, unknown>) => {
 		calls.push({ app: url.endsWith("/cv") ? "cv" : "jobs", tool, args });
-		return answer(tool, args);
+		const app = url.endsWith("/cv") ? "cv" : "jobs";
+		return shapedOutcome(app, tool, args, answer(tool, args));
 	},
 }));
 vi.mock("../mcp-consent.js", async (orig) => ({ ...(await orig<typeof import("../mcp-consent.js")>()), hasMcpConsent: async () => granted }));
@@ -145,6 +147,28 @@ describe("Tailor tick: taking work from the Jobs queue", () => {
 		expect(await tailorFromJobsQueue(env, target)).toMatchObject({ outcome: "refused" });
 		expect(calls.at(-1)).toMatchObject({ tool: "release_application", args: { outcome: "requeue", lease_id: "lease-1" } });
 		expect(run()).toMatchObject({ status: "released" });
+	});
+
+	it("a throw between the claim and the run row hands the application back instead of stranding it (#1776)", async () => {
+		d1.exec("CREATE TRIGGER no_runs BEFORE INSERT ON jobs_tailor_runs BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+		expect(await tailorFromJobsQueue(env, target)).toMatchObject({ outcome: "paused", problem: "jobs_unavailable" });
+		expect(calls.at(-1)).toMatchObject({ tool: "release_application", args: { application_id: "app-1", lease_id: "lease-1", outcome: "requeue" } });
+	});
+
+	it("a malformed posting whose block Jobs never took returns the lease to the queue (#1776)", async () => {
+		answer = (tool) => (tool === "claim_next_application" ? { ok: true, data: [{ ...APP, title: "" }] } : tool === "upsert_application" ? { ok: false, reason: "failed", detail: "HTTP 503" } : { ok: true, data: [{ id: "app-1" }] });
+		expect(await tailorFromJobsQueue(env, target)).toMatchObject({ outcome: "refused" });
+		expect(tools()).toEqual(["claim_next_application", "upsert_application", "release_application"]);
+		expect(calls.at(-1)?.args).toMatchObject({ outcome: "requeue", lease_id: "lease-1" });
+	});
+
+	it("a release that answers no row while the lease is still held is a visible problem (#1776)", async () => {
+		runtimeAnswer = () => Response.json({ error: "already tailoring 1 application(s) for this agent (limit 1)" }, { status: 409 });
+		answer = (tool) => (tool === "release_application" ? { ok: true, data: "No results found." } : { ok: true, data: [APP] });
+		await tailorFromJobsQueue(env, target);
+		const [problem] = await jobsPipelineProblems(env, "u1");
+		expect(problem.detail).toContain("returned no row");
+		expect(problem.detail).toContain("app-1");
 	});
 
 	it("no runner connected claims nothing", async () => {

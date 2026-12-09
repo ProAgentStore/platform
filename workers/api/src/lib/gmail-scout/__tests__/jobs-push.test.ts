@@ -5,6 +5,7 @@ import { GMAIL_SCOUT_PINNED_EMAIL } from "../config.js";
 import { type GmailScoutMailboxFactory, scanGmailScout } from "../scan.js";
 import { toJobsLead } from "../jobs-push.js";
 import type { GmailMessage } from "../../gmail.js";
+import { shapedOutcome } from "../../__tests__/jobs-contract.js";
 import type { Env } from "../../../types.js";
 
 const calls: Array<{ tool: string; args: Record<string, unknown>; instanceId: string }> = [];
@@ -13,7 +14,7 @@ vi.mock("../../jobs-app.js", async (importOriginal) => ({
 	appRows: (await importOriginal<typeof import("../../jobs-app.js")>()).appRows,
 	callJobsTool: async (_env: unknown, who: { instanceId: string }, tool: string, args: Record<string, unknown>) => {
 		calls.push({ tool, args, instanceId: who.instanceId });
-		return outcome;
+		return shapedOutcome("jobs", tool, args, outcome);
 	},
 }));
 

@@ -6,13 +6,14 @@ import type { Env } from "../../types.js";
 const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
 let granted = true;
 let responses: Record<string, unknown> = {};
+import { shapedOutcome } from "../__tests__/jobs-contract.js";
 vi.mock("../jobs-app.js", async (importOriginal) => ({
 	appRows: (await importOriginal<typeof import("../jobs-app.js")>()).appRows,
 	CV_MCP_URL: "https://mcp.proappstore.online/mcp/apps/cv",
 	callAppTool: async (_env: unknown, _who: unknown, _url: string, tool: string, args: Record<string, unknown>) => {
 		calls.push({ tool, args });
 		const r = responses[`${tool}:${String(args.kind ?? "")}`] ?? responses[tool];
-		return r instanceof Error ? { ok: false, reason: "not_connected", detail: r.message } : { ok: true, data: r ?? [] };
+		return r instanceof Error ? { ok: false, reason: "not_connected", detail: r.message } : shapedOutcome("cv", tool, args, { ok: true, data: r ?? [] });
 	},
 }));
 vi.mock("../mcp-consent.js", () => ({ hasMcpConsent: async () => granted, normalizeMcpEndpoint: (u: string) => u }));

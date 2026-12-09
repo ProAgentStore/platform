@@ -102,6 +102,10 @@ export async function releaseLeasedApplication(env: Env, who: Who, label: string
 	if (!r.ok) {
 		const f = failedWith(r, "jobs");
 		await setProblem(env, who, { problem: f.problem, detail: `release_application (${outcome}) was refused, so the lease on ${applicationId} stays held until Jobs reclaims it. ${f.detail}` }, Date.now());
+	} else if (!rowsOf(r.data).some((x) => text(x.id) === applicationId)) {
+		// No row: the lease was already returned (a status write releases it), or Jobs refused (a submission claim still open). Only the second leaves it held.
+		const now = callRows(await callAppTool(env, who, JOBS_MCP_URL, "get_my_application", { application_id: applicationId }))[0];
+		if (now && text(now.lease_id) === leaseId) await setProblem(env, who, { problem: "jobs_unavailable", detail: `release_application (${outcome}) returned no row and the lease on ${applicationId} is still held; Jobs refuses a release while a submission claim is open. It is reclaimed when the lease expires.` }, Date.now());
 	}
 	return r;
 }
@@ -144,6 +148,8 @@ export async function generateMaterials(env: Env, target: { instance_id: string;
 
 async function tick(env: Env, target: { instance_id: string; user_id: string }, now: number): Promise<Tick> {
 	const who: Who = { userId: target.user_id, instanceId: target.instance_id };
+	// The lease taken by this tick until a run row owns it: a throw in between must hand the application back, never strand it.
+	let held: { applicationId: string; leaseId: string } | null = null;
 	try {
 		const caps = await capabilitiesForInstance(env, who.instanceId, who.userId);
 		if (caps?.runtime !== "local_artifact") return { outcome: "refused", detail: "This agent is not an Application Tailor." };
@@ -172,11 +178,15 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		}
 		const applicationId = text(app.id);
 		const leaseId = text(app.lease_id);
+		held = { applicationId, leaseId };
 		const link = jobsApplicationUrl(applicationId);
 		const parsed = leadFor(app, now);
 		if ("error" in parsed) {
 			// A posting that cannot be tailored is the owner's to fix in Jobs: blocked with the reason, never guessed around.
-			await callAppTool(env, who, JOBS_MCP_URL, "upsert_application", { application_id: applicationId, status: "blocked", block_reason: "malformed_lead", questions: JSON.stringify([`The posting could not be read: ${parsed.error}.`]), agent_label: TAILOR_AGENT_LABEL, lease_id: leaseId });
+			const blocked = await callAppTool(env, who, JOBS_MCP_URL, "upsert_application", { application_id: applicationId, status: "blocked", block_reason: "malformed_lead", questions: JSON.stringify([`The posting could not be read: ${parsed.error}.`]), agent_label: TAILOR_AGENT_LABEL, lease_id: leaseId });
+			// A write Jobs never took (an outage) must not leave the lease held: the application goes back to the queue.
+			if (!blocked.ok) await releaseApp(env, who, applicationId, leaseId, "requeue", `The posting could not be read: ${parsed.error}.`);
+			held = null;
 			return { outcome: "refused", detail: parsed.error };
 		}
 		let sources: Awaited<ReturnType<typeof materializeCvTailorSources>>;
@@ -191,6 +201,7 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		const prov = cvProvenance(sources);
 		await env.DB.prepare("INSERT INTO jobs_tailor_runs (id, instance_id, user_id, jobs_application_id, lease_id, status, max_minutes, provenance, lease_renewed_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7, ?8, ?8, ?8)")
 			.bind(runId, who.instanceId, who.userId, applicationId, leaseId, s.maxMinutes, prov ? JSON.stringify({ book_revision: prov.bookRevision, playbook_kind: prov.playbookKind, region: prov.region }) : null, now).run();
+		held = null; // the run row owns the lease: the sweep renews it and releases it on every exit
 		const instancePreferences = await instancePreferencesFor(env, who.instanceId, who.userId, runtime.runner_version, now);
 		const ownerAnswers = await ownerAnswersFor(env, who.userId);
 		const envelope: LocalArtifactTaskEnvelope = {
@@ -230,7 +241,9 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		await clearProblem(env, who);
 		return { outcome: "started", applicationId, runId, link };
 	} catch (err) {
-		return { outcome: "paused", ...(await setProblem(env, who, { problem: "jobs_unavailable", detail: err instanceof Error ? err.message : String(err) }, now)) };
+		const detail = err instanceof Error ? err.message : String(err);
+		if (held) await releaseApp(env, who, held.applicationId, held.leaseId, "requeue", `The Tailor stopped before starting: ${detail}`);
+		return { outcome: "paused", ...(await setProblem(env, who, { problem: "jobs_unavailable", detail }, now)) };
 	}
 }
 

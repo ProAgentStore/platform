@@ -1,6 +1,7 @@
 /** #1772: the owner-triggered move of the legacy PAGS applications into Jobs and CV, over the real schema and a fake Jobs and CV. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realSchemaD1, seedTenant, type RealSchemaD1 } from "../d1-sqlite.js";
+import { shapedOutcome } from "../__tests__/jobs-contract.js";
 import type { Env } from "../../types.js";
 
 type Row = Record<string, unknown>;
@@ -20,21 +21,21 @@ vi.mock("../jobs-app.js", async (orig) => ({
 		const app = url.endsWith("/cv") ? "cv" : "jobs";
 		calls.push({ app, tool, args });
 		if (tool === failTool) return { ok: false, reason: "failed", detail: `${tool} is down` };
-		if (tool === "get_my_application") return { ok: true, data: jobs.filter((j) => (args.external_id ? j.external_id === args.external_id : j.id === args.application_id)) };
+		if (tool === "get_my_application") return shapedOutcome(app, tool, args, { ok: true, data: jobs.filter((j) => (args.external_id ? j.external_id === args.external_id : j.id === args.application_id)) });
 		if (tool === "upsert_application") {
 			const found = jobs.find((j) => (args.application_id ? j.id === args.application_id : j.external_id === args.external_id));
 			const row = found ?? { id: `jobs-${nextId++}`, external_id: args.external_id };
 			Object.assign(row, args);
 			if (!found) jobs.push(row);
-			return { ok: true, data: [row] };
+			return shapedOutcome(app, tool, args, { ok: true, data: [row] });
 		}
 		if (tool === "save_document") {
 			cv = cv.filter((d) => !(d.external_id === args.external_id && d.kind === args.kind));
 			cv.push({ ...args, content_md: corruptCv ? `${args.content_md}!` : args.content_md });
-			return { ok: true, data: [{ id: `doc-${cv.length}` }] };
+			return shapedOutcome(app, tool, args, { ok: true, data: [{ id: `doc-${cv.length}` }] });
 		}
-		if (tool === "get_document") return { ok: true, data: cv.filter((d) => d.external_id === args.external_id) };
-		if (tool === "raise_decision") return { ok: true, data: [{ id: `dec-${args.dedupe_key}` }] };
+		if (tool === "get_document") return shapedOutcome(app, tool, args, { ok: true, data: cv.filter((d) => d.external_id === args.external_id) });
+		if (tool === "raise_decision") return shapedOutcome(app, tool, args, { ok: true, data: [{ id: `dec-${args.dedupe_key}` }] });
 		return { ok: false, reason: "failed", detail: `unexpected ${tool}` };
 	},
 }));
