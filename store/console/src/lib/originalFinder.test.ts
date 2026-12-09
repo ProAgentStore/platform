@@ -59,7 +59,7 @@ describe("original_url", () => {
 describe("empty Roles shows the scope in force (static render)", () => {
 	it("names the Runner line and the roles in force; says so when there are none", () => {
 		const html = (roles: string[]) => renderToStaticMarkup(createElement(ScopeNote, { scope: { roles, locations: [], exclude: [], source: roles.length ? "runner" : "none" } }));
-		expect(html(["platform engineer", "sre"])).toContain("Follows your Application Runner&#x27;s auto-submit roles: platform engineer, sre");
+		expect(html(["platform engineer", "sre"])).toContain("Researching leads for this Finder&#x27;s own target roles: platform engineer, sre");
 		expect(html([])).toContain("(none set yet)");
 	});
 });

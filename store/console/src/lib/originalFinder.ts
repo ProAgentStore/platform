@@ -40,7 +40,7 @@ export interface OriginalFinderOverview {
 }
 
 /** The line shown under Roles while it is empty: the scope in force, or why there is none. */
-export const FOLLOWS_RUNNER_LINE = "Follows your Application Runner's auto-submit roles";
+export const SCOPE_LINE = "Researching leads for this Finder's own target roles";
 
 /** One entry per line, as typed; the server trims, lowercases and dedupes. */
 export const termsFromText = (text: string): string[] => text.split("\n").map((l) => l.trim()).filter(Boolean);

@@ -75,7 +75,7 @@ test.describe("Settings → Agent → Original Finder", () => {
 		await setup(page, FINDER_INSTANCE);
 		await page.goto(SETTINGS);
 		const scope = page.getByTestId("finder-scope");
-		await expect(scope).toContainText("Follows your Application Runner's auto-submit roles");
+		await expect(scope).toContainText("Researching leads for this Finder's own target roles");
 		await expect(scope).toContainText("platform engineer, site reliability");
 		await page.getByLabel("Roles").fill("designer");
 		await expect(scope).toHaveCount(0);

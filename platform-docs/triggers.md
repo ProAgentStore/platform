@@ -37,6 +37,8 @@ The first trigger actions are intentionally narrow:
 - `sync_connector`: import new or changed files from a granted Drive or
   WorkDrive folder.
 - `log_event`: record the event without changing agent state.
+- `generate_application_materials` (Application Tailor) and `start_application_fill` (Application Runner): on a cron schedule, take the next
+  application from the Jobs queue under a lease. They keep no application of their own; see [Jobs pipeline](jobs-pipeline.md) for the grants and activation steps.
 
 There is no arbitrary shell, generic API proxy, or hidden platform-owned AI spend
 path. Triggered work lands in the same instance state, board, knowledge, and audit

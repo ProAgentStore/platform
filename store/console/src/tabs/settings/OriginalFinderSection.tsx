@@ -4,7 +4,7 @@ import Button from "../../components/Button";
 import Card from "../../components/Card";
 import HistoryLine from "../../components/HistoryLine";
 import type { HistoryLineState } from "../../lib/historyLine";
-import { FOLLOWS_RUNNER_LINE, type FinderForm, type FinderScope, type OriginalFinderOverview, finderLine, formFromSettings, patchFromForm } from "../../lib/originalFinder";
+import { SCOPE_LINE, type FinderForm, type FinderScope, type OriginalFinderOverview, finderLine, formFromSettings, patchFromForm } from "../../lib/originalFinder";
 
 const input = "bg-paper border border-line rounded px-2 py-1.5 text-sm";
 
@@ -12,7 +12,7 @@ const input = "bg-paper border border-line rounded px-2 py-1.5 text-sm";
 export function ScopeNote({ scope }: { scope: FinderScope }) {
 	return (
 		<p className="text-xs text-muted mb-3" data-testid="finder-scope">
-			{FOLLOWS_RUNNER_LINE}
+			{SCOPE_LINE}
 			{scope.roles.length > 0 ? `: ${scope.roles.join(", ")}` : " (none set yet)"}
 		</p>
 	);

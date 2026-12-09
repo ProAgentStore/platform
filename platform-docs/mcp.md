@@ -604,7 +604,7 @@ always submits for real, so it needs the `destructive` scope. A refused start (n
 résumé, an application already running) comes back as `Error: …`, never as started. The
 other path is the Jobs queue: the Application Tailor and Runner take their work from the Jobs app on a
 schedule trigger (their runs are listed by `jobs_pipeline_runs`). The old `triage_application`,
-`generate_application_materials`, `request_application_review` and `start_application_fill` tools answer with a pointer to Jobs (#1772).
+`generate_application_materials`, `request_application_review` and `start_application_fill` tools answer with a pointer to Jobs (#1772). Grants, schedules and the leases are described in [Jobs pipeline](jobs-pipeline.md).
 
 ## Capabilities
 
