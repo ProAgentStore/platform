@@ -96,8 +96,6 @@ import { sweepExpiredBrowserArtifacts } from "./lib/browser-artifacts.js";
 import { syncActiveTailorRuns } from "./lib/local-artifact/tailor.js";
 import { syncJobsTailorRuns } from "./lib/application-pipeline/jobs-tailor.js";
 import { syncJobsRunnerRuns } from "./lib/application-pipeline/jobs-runner.js";
-import { setApplicationMirror } from "./lib/local-artifact/store.js";
-import { syncApplicationToCv, syncPendingToCv } from "./lib/cv-documents.js";
 import { syncActiveApplyReconciliations, syncActiveApplyRuns } from "./lib/local-apply/apply.js";
 import { failExpiredCodeWaits } from "./lib/local-apply/agent-sign-in.js";
 import { expireScheduledUpdateOps, failStaleUpdateOps } from "./lib/runner-update-ops.js";
@@ -146,11 +144,6 @@ export { AgentLoopWorkflow } from "./workflows/agent-loop.js";
 export { RunnerUpdateWorkflow } from "./lib/runner-update-workflow.js";
 // Re-export the WebSocket relay DO for wrangler
 export { RelayDO } from "./relay-do.js";
-
-// #1624: application changes are mirrored to the CV app (the store cannot import this: it would close an import cycle). Never throws.
-setApplicationMirror(async (env, userId, applicationId) => {
-	await syncApplicationToCv(env, userId, applicationId);
-});
 
 const app = new Hono<{ Bindings: Env }>();
 /** The assembled app, exported for the route-table guards (`approval-gate.test.ts` walks `app.routes`). */
@@ -476,8 +469,6 @@ export default {
 		ctx.waitUntil(syncJobsTailorRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:jobs-tailor", method: "CRON" })));
 		// #1771: and for Runner fills that took their work from the Jobs queue; it also keeps their leases and answers their submit claims.
 		ctx.waitUntil(syncJobsRunnerRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:jobs-runner", method: "CRON" })));
-		// #1624: the same backstop for the owner's CV app.
-		ctx.waitUntil(syncPendingToCv(env).catch((err) => logUnhandled(env, err, { path: "scheduled:cv-documents-sync", method: "CRON" })));
 		// The same pull for Application Runner fills (#957).
 		ctx.waitUntil(syncActiveApplyRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:application-runner", method: "CRON" })));
 		// #1467: the agent-driven sign-in's 5-minute code wait only got evaluated when the runner

@@ -31,7 +31,6 @@ vi.mock("../lib/runner-client.js", async (importOriginal) => ({ ...(await import
 const { instanceRoutes } = await import("./instances.js");
 const { triggerRoutes } = await import("./triggers.js");
 const { runDueTriggers } = await import("../lib/triggers.js");
-const { runDueDeliveries } = await import("../lib/connections.js");
 
 let d1: RealSchemaD1;
 let sent: Array<{ path: string; body: Record<string, unknown> }>;
@@ -318,26 +317,6 @@ describe("#980: telemetry answers why a scan found what it found", () => {
 		expect(cards.find((c: { scan: { runId: string } }) => c.scan.runId === second).scan).toMatchObject({ duplicates: 1, leadsAdded: 0 });
 	});
 
-	it("a successful HANDOFF: the lead this scan produced reaches the Tailor, and says which scan found it", async () => {
-		const runId = await startScan();
-		answers["/local-browser/status"] = {
-			status: 200,
-			body: { runId, state: "ended", lastSeq: 0, events: [], result: result(runId, { findings: [{ title: "PM", url: "https://jobs.example.com/pm", evidence: "e", fields: { company: "BusinessAI" } }] }) },
-		};
-		await runView(runId);
-		await call("POST", `/v1/instances/scout/local-browser/runs/${runId}/findings/0/save`);
-		const leadId = (await runView(runId)).body.telemetry.leads.recordIds[0] as string;
-
-		// The owner Applies to it — the Scout's handoff, which is a TRIAGE decision and not part of
-		// the scan: the telemetry says so in as many words, and this is the step it points at.
-		const applied = await call("POST", "/v1/instances/scout/application-queue/actions", { action: "apply", scout_instance_id: "scout", record_id: leadId, expected_status: "new", expected_version: 0 });
-		expect(applied.status).toBe(200);
-		await runDueDeliveries(env());
-		const delivered = (await d1.DB.prepare("SELECT status, event_type FROM agent_connection_deliveries").all<{ status: string; event_type: string }>()).results ?? [];
-		expect(delivered).toMatchObject([{ event_type: JOB_LEAD_APPLY_EVENT, status: "delivered" }]);
-		// The lead still names the scan that found it, all the way through the handoff.
-		expect(leads.get(leadId)?.data).toMatchObject({ sourceRunId: runId, status: "apply_requested" });
-	});
 
 	it("a scan waiting on a login is `needs_human` on the board, with the reason", async () => {
 		const runId = await startScan();

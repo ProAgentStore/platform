@@ -60,7 +60,7 @@ import { registerJobLeadRoutes } from "./instances-job-leads.js";
 import { registerApplicationTailorRoutes } from "./instances-application-tailor.js";
 import { registerOriginalFinderRoutes } from "./instances-original-finder.js";
 import { registerApplicationRunnerRoutes } from "./instances-application-runner.js";
-import { registerApplicationsRoutes } from "./instances-applications.js";
+import { registerJobsPipelineRoutes } from "./instances-jobs-pipeline.js";
 import { registerFleetRoutes } from "./instances-fleet.js";
 import { registerFleetHistoryRoutes } from "./instances-fleet-history.js";
 import { registerDisabledInstancesRoutes } from "./instances-disabled.js";
@@ -1272,7 +1272,7 @@ registerJobLeadRoutes(instanceRoutes); // explicit human job-lead triage → dur
 registerOriginalFinderRoutes(instanceRoutes); // lead with no original posting → research it on the owner's runner (#1608)
 registerApplicationTailorRoutes(instanceRoutes); // approved lead → local tailored résumé + cover letter → materials_ready (#956)
 registerApplicationRunnerRoutes(instanceRoutes); // materials_ready → local CLI fills the application under a bounded write policy (#957)
-registerApplicationsRoutes(instanceRoutes); // the Applications queue, typed actions and trace across Scout → Tailor → Runner (#958)
+registerJobsPipelineRoutes(instanceRoutes); // the runs against the Jobs queue, and the one-off move of the legacy applications into Jobs (#1772)
 
 /** Remove my registered runtime. */
 instanceRoutes.delete("/:instanceId/runtime", async (c) => {

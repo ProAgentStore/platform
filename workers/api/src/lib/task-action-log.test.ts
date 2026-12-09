@@ -20,13 +20,6 @@ import { realSchemaD1, type RealSchemaD1, seedTenant } from "./d1-sqlite.js";
 import type { Env } from "../types.js";
 
 const fake = vi.hoisted(() => ({ submittedUrl: "", appStatus: "tailoring" }));
-vi.mock("./applications/control.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("./applications/control.js")>()),
-	getQueueItem: async () => ({
-		item: { status: fake.appStatus, stateVersion: 3, actions: [], execution: { stage: "x" }, blockReason: null, fillProgress: null },
-		pipeline: { runners: ["runner-1"] },
-	}),
-}));
 vi.mock("./local-artifact/store.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./local-artifact/store.js")>()),
 	getOwnedApplication: async (_env: unknown, _uid: string, id: string) => ({ id, lead: { title: "Engineer", company: "Acme", url: "https://jobs.example/role/1" }, submittedUrl: fake.submittedUrl }),
@@ -35,7 +28,6 @@ vi.mock("./local-artifact/store.js", async (importOriginal) => ({
 const { readActionLog, writeActionEntry, redactUrlsInText } = await import("./task-action-log.js");
 const { traceCodingRun } = await import("./coding-run-trace.js");
 const { recordEngineActs } = await import("./engine-acts.js");
-const { syncApplicationCard } = await import("./applications/application-board.js");
 const { mirrorRuntimeEvent } = await import("../routes/instances-runtime.js");
 const { getApplyRun, updateApplyRun, MAX_APPLY_TRACE } = await import("./local-apply/store.js");
 
@@ -96,73 +88,6 @@ describe("a CODING task logs its run on its card (#1108)", () => {
 			["blocker", "error"],
 			["outcome", "error"],
 		]);
-	});
-});
-
-describe("an APPLICATION logs its Tailor and Runner on its card (#1108)", () => {
-	it("tailor started/finished, runner started/submitted — one line per transition, the submitted URL redacted before it is stored", async () => {
-		fake.submittedUrl = `https://boards.example/apply/done?state=${SECRETS[0]}&JobseekerSessionId=${SECRETS[1]}#frag`;
-		const sync = (id: string, instanceId: string, status: string, kind: "tailor" | "fill") => syncApplicationCard(env, "u1", { id, instanceId, applicationId: "a1", status }, kind);
-		await sync("tr-1", "tailor-1", "running", "tailor");
-		await sync("tr-1", "tailor-1", "running", "tailor"); // a repeated sync of an unchanged run
-		await sync("tr-1", "tailor-1", "completed", "tailor");
-		await sync("fr-1", "runner-1", "running", "fill");
-		await sync("fr-1", "runner-1", "submitted", "fill");
-		await sync("fr-1", "runner-1", "submitted", "fill");
-		// The reconciliation backfill writes the card, never a log line stamped with today's time.
-		await syncApplicationCard(env, "u1", { id: "fr-old", instanceId: "runner-1", applicationId: "a1", status: "failed" }, "fill", { log: false });
-
-		const { entries } = await log("app-a1", "runner-1");
-		expect(entries.map((e) => [e.actor, e.actionType, e.status])).toEqual([
-			["tailor", "checkpoint", "running"],
-			["tailor", "outcome", "ok"],
-			["runner", "checkpoint", "running"],
-			["runner", "submit", "ok"],
-		]);
-		expect(entries[3].artifacts).toEqual([{ label: "submitted application", url: "https://boards.example/apply/done" }]);
-		const raw = rawPayloads("app-a1");
-		for (const s of SECRETS.slice(0, 2)) expect(raw, `${s} was persisted`).not.toContain(s);
-		expect(raw).not.toContain("#frag");
-	});
-});
-
-describe("an application's log says what each run did, when it did it (#1108, live 2026-10-17)", () => {
-	const H = 3_600_000;
-	const T0 = Date.parse("2026-10-16T04:40:00Z");
-	const fill = (id: string, startedAt: number, endedAt: number | null, status: string, filled: number | null) =>
-		syncApplicationCard(env, "u1", { id, instanceId: "runner-1", applicationId: "a2", status, startedAt, endedAt, ...(filled === null ? {} : { result: { filled } }) }, "fill");
-
-	it("an OLD run re-synced a day later is logged at its own end, not stamped with today's time", async () => {
-		// Live: application cf035017's card showed three "filled the form" lines in one minute on 17 Oct —
-		// runs abb37433 and 7a923d6f had ended on 16 Oct and were re-synced alongside the new run f63b2963.
-		await fill("fr-new", T0 + 21 * H, null, "running", null);
-		await fill("fr-old-1", T0, T0 + 4 * 60_000, "awaiting_review", 0); // synced now, ended a day ago
-		await fill("fr-old-2", T0 + 8 * 60_000, T0 + 11 * 60_000, "awaiting_review", 0);
-		await fill("fr-new", T0 + 21 * H, T0 + 21 * H + 90_000, "awaiting_review", 0);
-
-		const { entries } = await log("app-a2", "runner-1");
-		expect(entries.map((e) => e.ts)).toEqual([
-			new Date(T0 + 4 * 60_000).toISOString(),
-			new Date(T0 + 11 * 60_000).toISOString(),
-			new Date(T0 + 21 * H).toISOString(),
-			new Date(T0 + 21 * H + 90_000).toISOString(),
-		]);
-	});
-
-	it("a review with nothing filled does not say the form was filled; a real fill states its count", async () => {
-		await fill("fr-0", T0, T0 + 60_000, "awaiting_review", 0);
-		await fill("fr-3", T0 + H, T0 + H + 60_000, "awaiting_review", 3);
-		await fill("fr-1", T0 + 2 * H, T0 + 2 * H + 60_000, "awaiting_review", 1);
-		await fill("fr-unknown", T0 + 3 * H, T0 + 3 * H + 60_000, "awaiting_review", null);
-
-		const { entries } = await log("app-a2", "runner-1");
-		expect(entries.map((e) => [e.summary, e.status])).toEqual([
-			["Runner stopped without filling any field — nothing was submitted", "error"],
-			["Runner filled 3 fields — waiting for review before submit", "ok"],
-			["Runner filled 1 field — waiting for review before submit", "ok"],
-			["Runner stopped for review before submit — nothing was submitted", "ok"],
-		]);
-		for (const e of entries) expect(e.summary).not.toMatch(/filled the form/);
 	});
 });
 

@@ -163,7 +163,7 @@ implementation.
 
 ## Tools
 
-**445 tool registrations.** 416 are always registered; 29 are gated to the console
+**447 tool registrations.** 418 are always registered; 29 are gated to the console
 surfaces of the connected user's subscribed agents (`apply`, `repo`, `coding`), so a
 Repo Chat user never sees `apply_to_job`.
 
@@ -332,14 +332,16 @@ Agent-scoped (the creator's template), not instance-scoped.
 | `get_application_tailor_settings` | Read the Tailor document-generation engine, authentication mode, local source paths, workspace and limits; separate from browser Runner settings | read | | |
 | `set_application_tailor_settings` | Patch only supplied Tailor engine, auth mode, workspace or limits without starting work; local source-path writes are not exposed | write | yes | |
 | `repair_job_leads` | One-off repair of a Scout's stored leads to the current job identity (re-key, link duplicates/reposts, archive search pages, fill employers). Dry run by default returns the counts; a real run needs `dry_run: false` and the destructive scope | write | yes | |
-| `rekey_job_applications` | One-off re-key of a Tailor's applications to the current job identity so a re-alerted job cannot start a second application; collisions are reported, never merged. Dry run by default; a real run needs `dry_run: false` and the destructive scope | write | yes | |
+| `jobs_pipeline_runs` | The runs an Application Tailor or Runner made against the Jobs application queue, each with its Jobs application id and link; `legacyApplications` counts old PAGS applications still to move (#1772) | read | | |
+| `migrate_legacy_applications` | One-off, owner-triggered move of the legacy PAGS applications into Jobs (documents to CV, open questions to Jobs decisions); the PAGS rows go only after read-back. Dry run by default; a real run needs `dry_run:false`, the destructive scope and `confirm` set to the tool name (#1772) | destructive | yes | `migrate_legacy_applications` |
+| `rekey_job_applications` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
 | `get_application_runner_settings` | An Application Runner's effective policy: engine, local browser model/effort, escalation level, browser tool access/disclosure/acceptance, files, sites and auto-submit rules | read | | |
-| `set_application_runner_settings` | Patch that policy, including model-assessed judgment delegation (`conservative`, `balanced`, `autonomous`); submission permission remains separate. Auto-submit can no longer be enabled here: it is the owner-only rule in the Jobs app, enforced by its single-use submit claim (#1771) | write | yes | `auto_submit_real_submissions` (only when enabling auto-submit) |
-| `list_applications` | The job-application queue across the owner's Scout → Tailor → Runner pipeline: every state, each item's compare-and-set version, artifact handles, submit-policy verdict, pause reason and allowed actions; counts, auto-submit allowance, connection health (#958) | read | | |
-| `get_application` | One application, or one lead with no application yet, as it stands now | read | | |
-| `application_trace` | One application's correlated timeline: lead triage, deliveries, Tailor run, Runner run(s), lifecycle moves — handles and decisions only | read | | |
-| `approve_application` | Approve ONE application and let it be submitted — a single-use, per-application authorization (no daily cap); the board's "Approve & proceed" | destructive | `approve_application` | ✓ |
-| `assert_application_not_submitted` | Record the OWNER's audited assertion that an uncertain submit (`submit_unconfirmed`) sent nothing, for the current fill run — allows exactly ONE new fill; an assertion, never proof (#1073). `confirm` must be the exact sentence, checked by the API | write | — | ✓ |
+| `set_application_runner_settings` | Patch that policy, including model-assessed judgment delegation (`conservative`, `balanced`, `autonomous`); submission permission remains separate. Auto-submit is not a Runner setting: it is the owner-only rule in the Jobs app (#1771, #1772). | write | yes | |
+| `list_applications` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `get_application` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `application_trace` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `approve_application` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `assert_application_not_submitted` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
 | `application_runs` | An Application Runner's fill runs, newest first — which run holds a concurrency slot | read | | |
 | `application_run` | ONE fill run as it stands now (pulls the machine): status, pause, policy + submit-gate verdicts, result, and its runner event trace | read | | |
 | `application_run_supervision` | One fill run's supervisor checkpoints and the immutable directive recorded for each | read | | |
@@ -348,19 +350,19 @@ Agent-scoped (the creator's template), not instance-scoped.
 | `create_application_handoff` | Request one short-lived, owner-bound handoff to the exact live Runner browser; never signs in, submits or changes approval | runtime | yes | |
 | `application_reconciliation` | Read one uncertain attempt's durable, secret-safe read-only reconciliation state | read | | |
 | `request_application_reconciliation` | Ask the exact Runner for authoritative read-only reconciliation; no owner assertion, login, replay or approval replacement | runtime | yes | |
-| `tailoring_run` | ONE application's tailoring run as it stands now (pulls the machine while running): policy, result and its runner event trace | read | | |
+| `tailoring_run` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
 | `get_application_tailor_uploaded_sources` | Read the exact owner-selected uploaded résumé/profile Files and provenance; never returns document text or starts a run | read | | |
 | `get_application_tailor_uploaded_source_readiness` | Read live uploaded-source readiness, version/hash provenance and fail-closed blockers before tailoring | read | | |
 | `set_application_tailor_uploaded_source` | Select one exact owner-owned uploaded File as résumé or profile; selection only, no run | write | yes | |
 | `clear_application_tailor_uploaded_source` | Clear an uploaded résumé/profile selection without deleting its File | write | yes | |
-| `triage_application` | apply / skip / defer / archive a lead or application, compare-and-set; defer and archive touch PAGS records only | write | yes | |
-| `generate_application_materials` | Tailor materials for an apply_requested lead, or retry tailoring that stopped | runtime | yes | |
-| `start_application_fill` | Fill under the Runner's policy, which may submit once — accepted only when the item's submit policy allows it | runtime | yes | |
-| `request_application_review` | Fill and stop before the final submit, whatever the policy allows | runtime | yes | |
-| `transfer_prepared_application` | Transfer one exact reviewed Tailor material set through one selected paused edge; it stays paused and the Runner is forced to review-only fill | runtime | yes | |
-| `retry_application` | Retry a stopped fill (never after a submit attempt) or tailoring | runtime | yes | |
-| `resume_application` | Release a paused fill, optionally with answers used for that run only | runtime | yes | |
-| `cancel_application` | Stop a running tailoring or fill; nothing external is touched | write | yes | |
+| `triage_application` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `generate_application_materials` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `start_application_fill` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `request_application_review` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `transfer_prepared_application` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `retry_application` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `resume_application` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
+| `cancel_application` | Retired (#1772): answers `moved_to_jobs` with a pointer to the Jobs app; reads and changes nothing | read | | |
 | `local_browser_preflight` | Is a local CLI browser research agent ready to run: settings vs the agent's limits, runner connected, runner supports it, signed-in-profile consent, and the engine sign-in the runner last observed (`engineAuth`) — with the step that fixes each | read | | |
 | `gmail_scout_config_get` | Read the Gmail Job Search Scout source configuration | read | | |
 | `gmail_scout_status` | Read mailbox binding, scan counts and failures | read | | |

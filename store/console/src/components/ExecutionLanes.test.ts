@@ -190,7 +190,7 @@ describe("the one inline action the default board keeps: Approve (#1698)", () =>
 describe("deep links are kept", () => {
 	it("a session, an application and a scan open their own pages; a queued objective has none", () => {
 		expect(cardHref("inst 1", { kind: "coding-session", native: { status: "", sessionId: "s1" } })).toBe("/instances/inst%201/coding/s1");
-		expect(cardHref("i", { kind: "application-attempt", native: { status: "", applicationId: "app-1" } })).toBe("/instances/i/applications/app-1");
+		expect(cardHref("i", { kind: "application-attempt", native: { status: "", applicationId: "app-1" } })).toBe("/instances/i/applications");
 		expect(cardHref("i", { kind: "scan", native: { status: "", runId: "r1" } })).toBe("/instances/i/research/r1");
 		expect(cardHref("i", { kind: "queued-objective", native: { status: "pending" } })).toBeNull();
 	});

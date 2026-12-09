@@ -37,7 +37,6 @@ export type PipelineProblemCode =
 	| "source_not_scheduled"
 	| "source_stale"
 	| "source_junk_leads"
-	| "cv_sync_failing"
 	| "jobs_not_connected"
 	| "jobs_pipeline_paused"
 	| "engine_quota_exhausted"
@@ -94,13 +93,6 @@ export interface EdgeFact {
 	dead: number;
 }
 
-/** Applications a Tailor could not mirror to the CV app (#1624). A missing grant is not counted: CV is opt-in. */
-export interface CvSyncFact {
-	instanceId: string;
-	failing: number;
-	lastError: string | null;
-}
-
 /** A Scout or Tailor that has a Jobs grant but whose owner has no usable MCP account for the Jobs endpoint (#1605). */
 export interface JobsConnectionFact {
 	instanceId: string;
@@ -135,7 +127,7 @@ export interface SourceFact {
 }
 
 /** Pure: the facts in, every problem out. */
-export function pipelineHealthFrom(input: { pipeline: { scouts: string[]; tailors: string[]; runners: string[] }; edges: EdgeFact[]; sources: SourceFact[]; now: number; cvSync?: CvSyncFact[]; jobsConnection?: JobsConnectionFact[]; jobsPipeline?: JobsPipelineFact[]; finders?: FinderFact[]; engineQuota?: EngineQuotaFact[] }): PipelineHealth {
+export function pipelineHealthFrom(input: { pipeline: { scouts: string[]; tailors: string[]; runners: string[] }; edges: EdgeFact[]; sources: SourceFact[]; now: number; jobsConnection?: JobsConnectionFact[]; jobsPipeline?: JobsPipelineFact[]; finders?: FinderFact[]; engineQuota?: EngineQuotaFact[] }): PipelineHealth {
 	const problems: PipelineProblem[] = finderProblems(input.finders ?? [], input.now);
 	for (const e of input.edges) {
 		if (!e.enabled) problems.push({ code: "edge_disabled", connectionId: e.id, message: `The ${e.eventType === "job.application.materials_ready" ? "Tailor → Runner" : "Scout → Tailor"} connection ${e.id} is disabled, so nothing moves along it until it is re-enabled.` });
@@ -143,9 +135,6 @@ export function pipelineHealthFrom(input: { pipeline: { scouts: string[]; tailor
 	}
 	if (input.pipeline.scouts.length && !input.pipeline.tailors.length) problems.push({ code: "no_tailor", message: "No Application Tailor is connected, so an approved lead cannot get materials." });
 	if (input.pipeline.tailors.length && !input.pipeline.runners.length) problems.push({ code: "no_runner", message: "No Application Runner is connected, so ready materials cannot be filled." });
-	for (const j of input.cvSync ?? []) {
-		if (j.failing > 0) problems.push({ code: "cv_sync_failing", instanceId: j.instanceId, message: `Tailor ${j.instanceId} could not copy ${j.failing} application${j.failing === 1 ? "" : "s"} to the CV app (last error: ${j.lastError ?? "none recorded"}). It retries every 15 minutes; check the Tailor's MCP grant and account for the CV endpoint.` });
-	}
 	for (const j of input.jobsConnection ?? []) {
 		problems.push({ code: "jobs_not_connected", instanceId: j.instanceId, link: instanceMcpConnectionLink(j.instanceId, JOBS_MCP_URL), message: `${j.role} ${j.instanceId} has a Jobs grant but cannot reach the Jobs app (${j.reason.replace(/_/g, " ")}), so nothing is sent to it. Connect jobs.proappstore.online in Permissions & Connections → MCP connections.` });
 	}
@@ -199,17 +188,6 @@ export async function pipelineHealth(env: Env, uid: string, pipeline: { scouts: 
 			return { instanceId, runtime: caps?.runtime ?? null, gmail, browser };
 		}),
 	);
-	// A missing grant or connection is not counted: the CV mirror is opt-in (#1624).
-	const syncFailures = () => Promise.all(
-		pipeline.tailors.map(async (instanceId): Promise<CvSyncFact> => {
-			const row = await env.DB.prepare(`SELECT COUNT(*) AS n, MAX(cv_sync_error) AS e FROM job_applications WHERE instance_id = ?1 AND user_id = ?2 AND cv_sync_error IS NOT NULL AND cv_sync_error NOT LIKE 'no_grant:%' AND cv_sync_error NOT LIKE 'not_connected:%' AND cv_sync_error NOT LIKE 'ambiguous:%' AND cv_sync_error NOT LIKE 'pinned_account_gone:%' AND cv_sync_at >= ?3`)
-				.bind(instanceId, uid, now - 14 * 24 * 60 * 60_000)
-				.first<{ n: number; e: string | null }>()
-				.catch(() => null);
-			return { instanceId, failing: row?.n ?? 0, lastError: row?.e ?? null };
-		}),
-	);
-	const cvSync = await syncFailures();
 	const jobsConnection = (
 		await Promise.all([
 			...pipeline.scouts.map(async (instanceId) => ({ instanceId, role: "Scout" as const, problem: await jobsAccountProblem(env, { userId: uid, instanceId }, "submit_leads").catch(() => null) })),
@@ -226,7 +204,7 @@ export async function pipelineHealth(env: Env, uid: string, pipeline: { scouts: 
 			}),
 		)
 	).filter((f): f is EngineQuotaFact => !!f);
-	return pipelineHealthFrom({ pipeline, edges, sources, now, cvSync, jobsConnection, jobsPipeline: await jobsPipelineProblems(env, uid), engineQuota, finders: await finderFacts(env, uid, pipeline.scouts, now).catch(() => []) });
+	return pipelineHealthFrom({ pipeline, edges, sources, now, jobsConnection, jobsPipeline: await jobsPipelineProblems(env, uid), engineQuota, finders: await finderFacts(env, uid, pipeline.scouts, now).catch(() => []) });
 }
 
 /**

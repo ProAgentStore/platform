@@ -400,17 +400,10 @@ describe("an owner's approval puts the application back in the queue", () => {
 describe("start_application_fill", () => {
 	const event = { eventType: "job.application.materials_ready", eventId: "e1" };
 	it("a cron payload ticks the Jobs queue", async () => {
-		expect(await startFillTrigger(env, target, { schedule: "every 5 minutes" }, async () => ({ legacy: true }))).toMatchObject({ outcome: "started", applicationId: "app-1" });
+		expect(await startFillTrigger(env, target, { schedule: "every 5 minutes" })).toMatchObject({ outcome: "started", applicationId: "app-1" });
 	});
-	it("once this Runner has a schedule, a tailor's event starts no PAGS fill", async () => {
-		d1.exec("INSERT INTO agent_triggers (id, user_id, agent_id, instance_id, name, type, action, schedule) VALUES ('t-jobs', 'u1', 'agent-1', 'runner', 'jobs queue', 'cron', 'start_application_fill', 'every 5 minutes')");
-		const legacy = vi.fn(async () => ({ legacy: true }));
-		expect(await startFillTrigger(env, target, event, legacy)).toMatchObject({ outcome: "moved_to_jobs" });
-		expect(legacy).not.toHaveBeenCalled();
-		expect(calls).toEqual([]);
-	});
-	it("without a schedule the legacy event path is unchanged", async () => {
-		expect(await startFillTrigger(env, target, event, async () => ({ legacy: true }))).toEqual({ legacy: true });
+	it("a tailor's materials_ready event starts nothing: the queue is the Jobs app's", async () => {
+		expect(await startFillTrigger(env, target, event)).toMatchObject({ outcome: "moved_to_jobs" });
 		expect(calls).toEqual([]);
 	});
 });

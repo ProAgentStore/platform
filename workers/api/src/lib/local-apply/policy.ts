@@ -105,10 +105,6 @@ export const RUNNER_DEFAULTS: ApplicationRunnerSettings = {
 };
 export const RUNNER_SETTINGS_KEY = "applicationRunner";
 
-const terms = (v: unknown, field: string): string[] | { error: string } => {
-	if (!Array.isArray(v) || v.length > 50 || v.some((x) => typeof x !== "string" || !x.trim() || x.length > 100)) return { error: `${field} must be a list of up to 50 short phrases` };
-	return [...new Set((v as string[]).map((x) => x.trim().toLowerCase()))];
-};
 const intIn = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 
 /** Merge a patch over the current settings, REFUSING (never clamping) anything invalid. */
@@ -193,72 +189,10 @@ export function mergeRunnerSettings(current: ApplicationRunnerSettings, patch: u
 		if (!intIn(p[key], min, max)) return { error: `${key} must be a whole number from ${min} to ${max}` };
 		next[key] = p[key] as number;
 	}
-	if (p.autoSubmit !== undefined) {
-		if (!p.autoSubmit || typeof p.autoSubmit !== "object" || Array.isArray(p.autoSubmit)) return { error: "autoSubmit must be an object" };
-		const a = p.autoSubmit as Record<string, unknown>;
-		if (a.enabled !== undefined) {
-			if (typeof a.enabled !== "boolean") return { error: "autoSubmit.enabled must be true or false" };
-			next.autoSubmit.enabled = a.enabled;
-		}
-		for (const key of ["roles", "locations", "exclude"] as const) {
-			if (a[key] === undefined) continue;
-			const list = terms(a[key], `autoSubmit.${key}`);
-			if ("error" in list) return list;
-			next.autoSubmit[key] = list;
-		}
-		if (a.minSalary !== undefined) {
-			if (a.minSalary !== null && !intIn(a.minSalary, 1, 100_000_000)) return { error: "autoSubmit.minSalary must be a positive whole number, or null" };
-			next.autoSubmit.minSalary = a.minSalary as number | null;
-		}
-		if (a.dailyCap !== undefined) {
-			if (!intIn(a.dailyCap, 0, 50)) return { error: "autoSubmit.dailyCap must be a whole number from 0 to 50" };
-			next.autoSubmit.dailyCap = a.dailyCap as number;
-		}
-		// Round-trips the stored stamp. The settings ROUTE strips any client-sent value first and stamps
-		// it itself (`acknowledgeAutoSubmit`), so this is never how an acknowledgement is made.
-		if (a.acknowledgedAt !== undefined) {
-			if (a.acknowledgedAt !== null && (typeof a.acknowledgedAt !== "string" || Number.isNaN(Date.parse(a.acknowledgedAt)))) return { error: "autoSubmit.acknowledgedAt must be a timestamp, or null" };
-			next.autoSubmit.acknowledgedAt = a.acknowledgedAt as string | null;
-		}
-	}
-	// #953: auto-submit cannot be ENABLED until the policy it would run under exists. The gate would
-	// refuse every application anyway; refusing the switch says so where the owner is looking.
-	const missing = autoSubmitPrerequisites(next);
-	if (next.autoSubmit.enabled && missing.length) return { error: `Auto-submit cannot be enabled yet — it needs ${missing.join(", ")}.` };
-	// A disabled policy carries no acknowledgement: enabling again needs a new one.
-	if (!next.autoSubmit.enabled) next.autoSubmit.acknowledgedAt = null;
+	// Auto-submit is the Jobs app's owner-only rule (#1771, #1772). A policy sent or stored here is never read: the Runner's
+	// copy is always the disabled default, so no PAGS gate can allow an automatic submit.
+	next.autoSubmit = { ...RUNNER_DEFAULTS.autoSubmit };
 	return { settings: next };
-}
-
-export const AUTO_SUBMIT_ACKNOWLEDGEMENT_REQUIRED =
-	"Enabling auto-submit requires acknowledgeRealSubmissions: true in the request body. Auto-submit sends real job applications to third-party sites, and a submission cannot be undone.";
-
-/**
- * The owner's explicit acknowledgement for STANDING auto-submit (#1039), applied by the settings route
- * to a merged change. Switching it ON — from off — requires `acknowledged` and stamps `acknowledgedAt`;
- * staying on keeps the stamp it was enabled with; switching off needs nothing. Pure, so the rule is
- * tested as a rule. Every other prerequisite and the per-application gate are unchanged.
- */
-export function acknowledgeAutoSubmit(current: ApplicationRunnerSettings, next: ApplicationRunnerSettings, acknowledged: boolean, nowIso: string): { settings: ApplicationRunnerSettings } | { error: string } {
-	const enabling = next.autoSubmit.enabled && !current.autoSubmit.enabled;
-	if (enabling && !acknowledged) return { error: AUTO_SUBMIT_ACKNOWLEDGEMENT_REQUIRED };
-	if (!next.autoSubmit.enabled) return { settings: { ...next, autoSubmit: { ...next.autoSubmit, acknowledgedAt: null } } };
-	return { settings: { ...next, autoSubmit: { ...next.autoSubmit, acknowledgedAt: enabling ? nowIso : current.autoSubmit.acknowledgedAt } } };
-}
-
-/**
- * What an enabled auto-submit needs to exist first (#953): the owner's profile to answer from, and an
- * explicit submission policy — the roles they approve, the sites they allow, and a daily cap. The
- * profile FILE is checked on the owner's machine by the runner at every run (it ends `blocked` when
- * missing); here, it must at least be configured. Empty means ready.
- */
-export function autoSubmitPrerequisites(s: ApplicationRunnerSettings): string[] {
-	const missing: string[] = [];
-	if (!s.sources.profile) missing.push("a profile source (sources.profile)");
-	if (!s.autoSubmit.roles.length) missing.push("at least one approved role (autoSubmit.roles)");
-	if (!s.allowDomains.length) missing.push("at least one allowed site (allowDomains)");
-	if (s.autoSubmit.dailyCap < 1) missing.push("a daily cap of at least 1 (autoSubmit.dailyCap)");
-	return missing;
 }
 
 export function effectiveRunnerSettings(stored: unknown): { settings: ApplicationRunnerSettings } | { error: string } {
@@ -314,9 +248,9 @@ export function evaluateSubmitGate(i: GateInput): { allowed: boolean; checks: Ga
 	const salary = typeof app.lead.salary === "number" ? app.lead.salary : null;
 	const approved = i.approval?.usable === true;
 	const checks: GateCheck[] = [
-		// #1039: enabled is not enough — the owner must have acknowledged that submissions are real. A
-		// policy enabled before that existed fails here and runs fill-and-review until re-enabled.
-		{ check: "auto_submit_enabled", ok: a.enabled && !!a.acknowledgedAt, why: a.enabled ? "auto-submit was enabled without the owner's acknowledgement that submissions are real and irreversible — enable it again with that acknowledgement" : "the owner has not enabled auto-submit" },
+		// #1772: auto-submit is the Jobs app's owner-only rule, claimed there once per submission. This gate never allows an automatic
+		// submit; only the owner's per-application approval (below) can satisfy it.
+		{ check: "auto_submit_enabled", ok: false, why: "auto-submit is the Jobs app's owner-only rule; PAGS never submits on a standing policy" },
 		{ check: "materials_complete", ok: !!app.profileVersion && !!app.resumeSha && !!app.coverLetterSha, why: "no versioned profile and complete artifact set" },
 		{ check: "domain_allowlisted", ok: !!host && i.settings.allowDomains.some((d) => domainWithin(host, d)), why: `${host ?? "the job's site"} is not on the instance's allow list` },
 		{ check: "role_matches", ok: has(app.lead.title, a.roles), why: "the title matches no approved role" },

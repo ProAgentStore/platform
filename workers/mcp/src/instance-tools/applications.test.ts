@@ -32,8 +32,6 @@ function tools(scopes: SafetyContext["scopes"] = ["read", "write", "runtime"], r
 
 afterEach(() => vi.unstubAllGlobals());
 
-const ACTIONS = "https://api.test/v1/instances/t1/application-queue/actions";
-
 describe("the Applications tools (#958, #953)", () => {
 	it("publishes the issue's typed tools", () => {
 		expect(tools().names.sort()).toEqual([
@@ -54,7 +52,9 @@ describe("the Applications tools (#958, #953)", () => {
 			"get_application_tailor_settings",
 			"get_application_tailor_uploaded_source_readiness",
 			"get_application_tailor_uploaded_sources",
+			"jobs_pipeline_runs",
 			"list_applications",
+			"migrate_legacy_applications",
 			"rekey_job_applications",
 			"repair_job_leads",
 			"request_application_reconciliation",
@@ -107,69 +107,21 @@ describe("the Applications tools (#958, #953)", () => {
 		expect(reads.seen).toHaveLength(2);
 	});
 
-	it("reads the console's queue, item and trace routes", async () => {
-		const { seen, call } = tools();
-		await call("list_applications", { instance_id: "t1", status: "blocked" });
-		await call("get_application", { instance_id: "t1", application_id: "a1" });
-		await call("application_trace", { instance_id: "t1", application_id: "a1" });
-		expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
-			"GET https://api.test/v1/instances/t1/application-queue?status=blocked",
-			"GET https://api.test/v1/instances/t1/application-queue/item?application_id=a1",
-			"GET https://api.test/v1/instances/t1/application-queue/a1/trace?limit=100",
-		]);
-	});
-
 	// #971 — the live-run reads. The gap these close is that NOTHING reached `/application-runs/*`
 	// or the Tailor's `/applications/:id`, so a run's policy, pause, submit-gate verdicts, event
 	// trace and supervisor checkpoints were HTTP-only: the apply pipeline had no answer to the
 	// question `coding_session_capture` answers for a coding agent.
-	// #1548 — the schema said "any instance of the pipeline" while the description said "the TAILOR's", and the route agreed with
-	// neither: a connected Runner got "Application not found". The server now resolves a pipeline member to its Tailor; these pin that
-	// the tool, its schema and its description all say the same thing and that the tool adds no routing of its own.
-	describe("tailoring_run names its instance honestly (#1548)", () => {
-		it("accepts the Tailor, a connected Runner or a connected Scout, and forwards that id UNCHANGED — the owner-scoped resolution is the API's", async () => {
-			const { seen, call } = tools();
-			for (const instance of ["t1", "runner-1", "scout-1"]) await call("tailoring_run", { instance_id: instance, application_id: "a1" });
-			expect(seen.map((s) => s.url)).toEqual([
-				"https://api.test/v1/instances/t1/applications/a1",
-				"https://api.test/v1/instances/runner-1/applications/a1",
-				"https://api.test/v1/instances/scout-1/applications/a1",
-			]);
-			expect(seen.every((s) => s.method === "GET")).toBe(true);
-		});
-
-		it("hands the API's answer through whole, including which Tailor served a pipeline member", async () => {
-			const { call } = tools(["read"], { application: { id: "a1" }, run: { status: "running" }, resolvedTailorInstanceId: "t1" });
-			expect(JSON.parse(await call("tailoring_run", { instance_id: "runner-1", application_id: "a1" }))).toMatchObject({ resolvedTailorInstanceId: "t1", application: { id: "a1" } });
-		});
-
-		it("its description no longer contradicts its schema: it says a Scout or Runner is resolved to its Tailor, and who served it", () => {
-			const { descriptions, schemas } = tools();
-			const d = descriptions.get("tailoring_run") ?? "";
-			expect(d).toMatch(/Tailor's instance_id/);
-			expect(d).toMatch(/connected Scout's or Runner's instance_id, which is resolved to its Tailor/);
-			expect(d).toMatch(/resolvedTailorInstanceId/);
-			expect(d).not.toMatch(/Pass the TAILOR's instance_id and the application_id./);
-			// And the schema still accepts a pipeline member — exactly what the description now promises.
-			const shape = schemas.get("tailoring_run") ?? {};
-			expect(Object.keys(shape).sort()).toEqual(["application_id", "instance_id", "token"]);
-			expect((shape.instance_id as z.ZodString).description).toMatch(/Any instance of the pipeline/);
-		});
-	});
-
-	it("reads the Runner's and Tailor's own run routes, which nothing reached before", async () => {
+	it("reads the Runner's own run routes", async () => {
 		const { seen, call } = tools();
 		await call("application_runs", { instance_id: "r1" });
 		await call("application_runs", { instance_id: "r1", limit: 5 });
 		await call("application_run", { instance_id: "r1", run_id: "run-1" });
 		await call("application_run_supervision", { instance_id: "r1", run_id: "run-1" });
-		await call("tailoring_run", { instance_id: "t1", application_id: "a1" });
 		expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
 			"GET https://api.test/v1/instances/r1/application-runs",
 			"GET https://api.test/v1/instances/r1/application-runs?limit=5",
 			"GET https://api.test/v1/instances/r1/application-runs/run-1",
 			"GET https://api.test/v1/instances/r1/application-runs/run-1/supervision",
-			"GET https://api.test/v1/instances/t1/applications/a1",
 		]);
 		// Reads, every one: a live view pulls the machine, but it starts, resumes and dispatches
 		// nothing — so none of them may be a POST.
@@ -190,11 +142,10 @@ describe("the Applications tools (#958, #953)", () => {
 			["application_run_supervision", { run_id: "run-1" }],
 			["application_handoff", { run_id: "run-1", handoff_id: "handoff-1" }],
 			["application_reconciliation", { run_id: "run-1" }],
-			["tailoring_run", { application_id: "a1" }],
 		] as const) {
 			expect(await call(name, { instance_id: "t1", ...args }), name).toContain("\"ok\"");
 		}
-		expect(seen).toHaveLength(6);
+		expect(seen).toHaveLength(5);
 	});
 
 	it("reads only safe handoff and reconciliation state, and requests each exact-run operation explicitly", async () => {
@@ -229,102 +180,6 @@ describe("the Applications tools (#958, #953)", () => {
 		expect(seen).toEqual([{ url: "https://api.test/v1/instances/r1/application-runs/run-1/handoff", method: "POST", body: { pause: true } }]);
 	});
 
-	it.each([
-		["triage_application", { action: "archive", application_id: "a1", expected_status: "materials_ready", expected_version: 3 }, { action: "archive", application_id: "a1", expected_status: "materials_ready", expected_version: 3 }],
-		["triage_application", { action: "apply", scout_instance_id: "s", record_id: "l", expected_status: "new", expected_version: 0 }, { action: "apply", scout_instance_id: "s", record_id: "l", expected_status: "new", expected_version: 0 }],
-		["start_application_fill", { application_id: "a1", expected_status: "materials_ready" }, { action: "start_fill", application_id: "a1", expected_status: "materials_ready" }],
-		["request_application_review", { application_id: "a1", expected_status: "materials_ready" }, { action: "request_review", application_id: "a1", expected_status: "materials_ready" }],
-		["retry_application", { action: "retry_fill", application_id: "a1", expected_status: "blocked" }, { action: "retry_fill", application_id: "a1", expected_status: "blocked" }],
-		["resume_application", { application_id: "a1", expected_status: "blocked", answers: [{ question: "Q?", answer: "A" }] }, { action: "resume", application_id: "a1", expected_status: "blocked", answers: [{ question: "Q?", answer: "A" }], surface: "mcp" }],
-		["cancel_application", { application_id: "a1", expected_status: "filling" }, { action: "cancel", application_id: "a1", expected_status: "filling" }],
-	])("%s posts the console's action body to the console's action route", async (name, args, body) => {
-		const { seen, call } = tools();
-		await call(name, { instance_id: "t1", ...args });
-		expect(seen).toEqual([{ url: ACTIONS, method: "POST", body }]);
-	});
-
-	it("passes an exact per-run domain grant with its application state, without editing settings", async () => {
-		const { seen, call } = tools(undefined, { item: { applicationId: "a1", status: "blocked", stateVersion: 7, fillRunId: "run-1", fillRun: { status: "paused" }, questions: [], actions: ["resume"] } });
-		const args = { instance_id: "t1", application_id: "a1", expected_status: "blocked", expected_version: 7, allow_domains: ["jobs.smartrecruiters.com"] };
-		await call("resume_application", { ...args, dry_run: true });
-		expect(seen).toEqual([{ url: "https://api.test/v1/instances/t1/application-queue/item?application_id=a1", method: "GET", body: undefined }]);
-		seen.length = 0;
-		await call("resume_application", args);
-		expect(seen).toEqual([{ url: ACTIONS, method: "POST", body: { action: "resume", application_id: "a1", expected_status: "blocked", expected_version: 7, allow_domains: args.allow_domains, surface: "mcp" } }]);
-	});
-
-	it("previews an ended run as answer storage, refuses stale state, and never POSTs a dry run", async () => {
-		const { seen, call } = tools(undefined, { item: { applicationId: "a1", status: "blocked", stateVersion: 7, fillRunId: "ended", fillRun: null, questions: ["Q?"], actions: ["resume", "retry_fill"] } });
-		const args = { instance_id: "t1", application_id: "a1", expected_status: "blocked", expected_version: 7, answers: [{ question: "Q?", answer: "A" }], dry_run: true };
-		const preview = await call("resume_application", args);
-		expect(preview).toContain("answers_saved");
-		expect(preview).toContain("ended run would not resume");
-		expect(await call("resume_application", { ...args, expected_version: 6 })).toContain("Error: stale");
-		expect(await call("resume_application", { ...args, expected_version: undefined })).toContain("expected_version is required");
-		expect(await call("resume_application", { ...args, answers: [] })).toContain("Error:");
-		expect(await call("resume_application", { ...args, answers: [{ question: "Other?", answer: "A" }] })).toContain("Error:");
-		expect(seen.every((s) => s.method === "GET")).toBe(true);
-	});
-
-	it("rejects malformed and oversized domain grants at the MCP boundary", () => {
-		const schema = z.object(tools().schemas.get("resume_application")!);
-		const base = { instance_id: "t1", application_id: "a1", expected_status: "blocked", expected_version: 7 };
-		for (const allow_domains of ["jobs.example.com", ["https://jobs.example.com"], ["*.example.com"], ["jobs.example.com/path"], ["jobs.example.com:443"], Array(11).fill("jobs.example.com")]) expect(schema.safeParse({ ...base, allow_domains }).success).toBe(false);
-		expect(schema.safeParse({ ...base, allow_domains: ["jobs.smartrecruiters.com"] }).success).toBe(true);
-	});
-
-	// #973 — the issue's parity requirement: "the UI button and MCP tool call the same owner-scoped
-	// command/endpoint with the same eligibility checks, idempotency key, authorization record and
-	// returned application state. Neither surface may have powers the other lacks."
-	it("approve_application posts the board's own approve_and_proceed body to the board's own route", async () => {
-		const { seen, call } = tools(["read", "write", "runtime", "destructive"]);
-		await call("approve_application", { instance_id: "t1", application_id: "a1", expected_status: "materials_ready", expected_version: 4, idempotency_key: "approve:a1:4", confirm: "approve_application" });
-		expect(seen).toEqual([{ url: ACTIONS, method: "POST", body: { action: "approve_and_proceed", application_id: "a1", expected_status: "materials_ready", expected_version: 4, idempotency_key: "approve:a1:4" } }]);
-	});
-
-	it("approving needs the confirmation every destructive tool in this surface asks for", async () => {
-		const { seen, call } = tools(["read", "write", "runtime", "destructive"]);
-		expect(await call("approve_application", { instance_id: "t1", application_id: "a1", expected_status: "materials_ready" })).toMatch(/confirm="approve_application"/);
-		expect(seen).toEqual([]);
-		// A dry run describes rather than acts, so it answers without one.
-		expect(await call("approve_application", { instance_id: "t1", application_id: "a1", expected_status: "materials_ready", dry_run: true })).toMatch(/dryRun/);
-		expect(seen).toEqual([]);
-	});
-
-	it("approving is destructive — it sends an application to an employer and cannot be recalled", async () => {
-		const { seen, call } = tools(["read", "write", "runtime"]);
-		expect(await call("approve_application", { instance_id: "t1", application_id: "a1", expected_status: "materials_ready" })).toMatch(/destructive/);
-		expect(seen).toEqual([]);
-	});
-
-	// #1073 — the owner's assertion that an uncertain submit sent nothing, from an assistant session.
-	it("assert_application_not_submitted posts the console's action body — attempt, words, confirmation, and that MCP made it", async () => {
-		const CONFIRM = "I checked the employer site and nothing was submitted";
-		const { seen, call } = tools(["read", "write"]);
-		await call("assert_application_not_submitted", { instance_id: "ap", application_id: "a1", expected_status: "blocked", expected_version: 22, fill_run_id: "run-1", statement: "SEEK Applied jobs does not list it.", confirm: CONFIRM });
-		expect(seen).toEqual([{ url: ACTIONS.replace("/t1/", "/ap/"), method: "POST", body: { action: "assert_not_submitted", application_id: "a1", expected_status: "blocked", expected_version: 22, fill_run_id: "run-1", statement: "SEEK Applied jobs does not list it.", confirm: CONFIRM, surface: "mcp" } }]);
-	});
-
-	it("asserting forwards the owner's sentence for the API to check; a dry run sends nothing; it needs the write scope", async () => {
-		const { seen, call } = tools(["read", "write"]);
-		expect(await call("assert_application_not_submitted", { instance_id: "ap", application_id: "a1", expected_status: "blocked", fill_run_id: "run-1", statement: "x", confirm: "", dry_run: true })).toMatch(/dryRun/);
-		expect(seen).toEqual([]);
-		const readOnly = tools(["read"]);
-		expect(await readOnly.call("assert_application_not_submitted", { instance_id: "ap", application_id: "a1", expected_status: "blocked", fill_run_id: "run-1", statement: "x", confirm: "I checked the employer site and nothing was submitted" })).toMatch(/write/);
-		expect(readOnly.seen).toEqual([]);
-	});
-
-	it("a dry run touches nothing", async () => {
-		const { seen, call } = tools();
-		expect(await call("start_application_fill", { instance_id: "t1", application_id: "a1", expected_status: "materials_ready", dry_run: true })).toMatch(/dryRun/);
-		expect(seen).toEqual([]);
-	});
-
-	it("a decision that starts work on the owner's machine needs the runtime scope", async () => {
-		const { seen, call } = tools(["read", "write"]);
-		expect(await call("request_application_review", { instance_id: "t1", application_id: "a1", expected_status: "materials_ready" })).toMatch(/runtime/);
-		expect(seen).toEqual([]);
-	});
 });
 
 describe("the Runner's submission policy over MCP (#953)", () => {
@@ -345,9 +200,6 @@ describe("the Runner's submission policy over MCP (#953)", () => {
 		const args = schema.parse({ instance_id: "ap", settings: { escalationLevel, model: "gpt-6-astra", reasoningEffort: "high" } });
 		await call("set_application_runner_settings", args);
 		expect(seen).toEqual([{ url: "https://api.test/v1/instances/ap/application-runner/settings", method: "PUT", body: { escalationLevel, model: "gpt-6-astra", reasoningEffort: "high" } }]);
-		const out = await call("set_application_runner_settings", { instance_id: "ap", settings: { escalationLevel, autoSubmit: { enabled: true } } });
-		expect(out).toMatch(/Jobs app/);
-		expect(seen).toHaveLength(1);
 	});
 
 	it("rejects unsupported escalation levels and leaves omitted settings absent from a patch", () => {
@@ -366,94 +218,79 @@ describe("the Runner's submission policy over MCP (#953)", () => {
 		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
-	it("reads and patches the settings route the console's policy card uses", async () => {
+	it("reads and patches the settings route", async () => {
 		const { seen, call } = tools();
 		await call("get_application_runner_settings", { instance_id: "ap" });
-		await call("set_application_runner_settings", { instance_id: "ap", settings: { autoSubmit: { enabled: false } } });
+		await call("set_application_runner_settings", { instance_id: "ap", settings: { maxPages: 3 } });
 		expect(seen).toEqual([
 			{ url: "https://api.test/v1/instances/ap/application-runner/settings", method: "GET", body: undefined },
-			{ url: "https://api.test/v1/instances/ap/application-runner/settings", method: "PUT", body: { autoSubmit: { enabled: false } } },
+			{ url: "https://api.test/v1/instances/ap/application-runner/settings", method: "PUT", body: { maxPages: 3 } },
 		]);
 	});
 
-	// #1771: auto-submit is the Jobs app's rule; the Runner can no longer be told to enable it.
-	it("enabling auto-submit is refused whatever confirmation comes with it, and nothing is sent", async () => {
-		const { seen, call } = tools();
-		for (const extra of [{}, { confirm: "yes" }, { confirm: "auto_submit_real_submissions" }, { dry_run: true }]) {
-			expect(await call("set_application_runner_settings", { instance_id: "ap", settings: { autoSubmit: { enabled: true, roles: ["engineer"] } }, ...extra })).toMatch(/Jobs app/);
+	// #1771, #1772: auto-submit is the Jobs app's owner-only rule, not a Runner setting: the tool publishes no field for it and no confirmation string.
+	it("publishes no auto-submit setting and no auto-submit confirmation", () => {
+		const shape = tools().schemas.get("set_application_runner_settings")!;
+		expect(Object.keys(shape)).not.toContain("confirm");
+		const schema = z.object(shape);
+		expect(schema.parse({ instance_id: "ap", settings: { maxPages: 3, autoSubmit: { enabled: true } } }).settings).toEqual({ maxPages: 3 });
+		expect(tools().descriptions.get("set_application_runner_settings")).toMatch(/not a Runner setting/);
+	});
+});
+
+// ── #1772: the retired application tools answer with a pointer to the Jobs app ──────────────────
+describe("the retired application tools (#1772)", () => {
+	const RETIRED = ["list_applications", "get_application", "application_trace", "tailoring_run", "triage_application", "approve_application", "assert_application_not_submitted", "cancel_application", "generate_application_materials", "start_application_fill", "request_application_review", "transfer_prepared_application", "retry_application", "resume_application", "rekey_job_applications"];
+
+	it.each(RETIRED)("%s answers with the Jobs pointer, reads nothing and writes nothing, whatever it is sent", async (name) => {
+		const { seen, call } = tools(["read"]);
+		for (const args of [{}, { instance_id: "t1", application_id: "a1", expected_status: "blocked", dry_run: false, confirm: name }]) {
+			const body = JSON.parse(await call(name, args));
+			expect(body).toMatchObject({ error: "moved_to_jobs", board: "https://jobs.proappstore.online/#/applications", mcp_endpoint: "https://mcp.proappstore.online/mcp/apps/jobs" });
+			expect(typeof body.use).toBe("string");
 		}
 		expect(seen).toEqual([]);
 	});
-});
 
-// ── #986: an MCP reader is told how far the fill got, in the same words as the console ────────
-//
-// The parity requirement is met by pass-through, and that is the thing worth pinning: these tools
-// must not project, summarise or re-derive the queue's own answer. A model that received only
-// `status: "awaiting_review"` would reach the same wrong conclusion the Board card did — that a
-// form is populated and waiting to be approved — and `approve_application` is one call away.
-describe("the fill's progress reaches MCP verbatim (#986)", () => {
-	const PROGRESS = {
-		stage: "supervisor_pending",
-		label: "Paused before form filling — supervisor decision pending. Nothing has been entered yet.",
-		filled: 0,
-		uploaded: 0,
-		checkpointPhase: "initial",
-		checkpointId: "cp-1",
-		submitAttempted: false,
-		evidence: "runner_checkpoint",
-	};
-
-	function queueTools(payload: unknown) {
-		const t = tools();
-		vi.stubGlobal("fetch", async () => new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } }));
-		return t;
-	}
-
-	it("carries fillProgress through the queue and the item read, unchanged", async () => {
-		const { call } = queueTools({ items: [{ key: "app:a1", status: "awaiting_review", fillProgress: PROGRESS }], item: { key: "app:a1", status: "awaiting_review", fillProgress: PROGRESS } });
-		for (const name of ["list_applications", "get_application"]) {
-			const body = JSON.parse(await call(name, { instance_id: "t1", application_id: "a1" }));
-			const read = name === "list_applications" ? body.items[0] : body.item;
-			expect(read.fillProgress, name).toEqual(PROGRESS);
-		}
+	it("names the Jobs tool that replaces each", async () => {
+		const { call } = tools(["read"]);
+		const use = async (name: string) => JSON.parse(await call(name, {})).use;
+		expect(await use("list_applications")).toBe("list_my_applications");
+		expect(await use("get_application")).toBe("get_my_application");
+		expect(await use("triage_application")).toBe("upsert_application");
+		expect(await use("cancel_application")).toBe("release_application");
+		expect(await use("approve_application")).toBe("decide_decision");
+		expect(await use("rekey_job_applications")).toBe("migrate_legacy_applications");
 	});
 
-	it("tells the reader to use it rather than infer progress from the status word", () => {
-		const described = new Map<string, string>();
-		registerApplicationTools({ tool: (name: string, description: string) => described.set(name, description) } as never, {
-			env: { API_BASE: "https://api.test" },
-			tokenFor: () => "session-token",
-			safetyFor: (): SafetyContext => ({ env: { API_BASE: "https://api.test" }, subject: "user-1", scopes: ["read"] }),
-		});
-		expect(described.get("list_applications")).toMatch(/execution/);
-		expect(described.get("list_applications")).toMatch(/does not grant submission authority/);
-		for (const name of ["list_applications", "get_application"]) {
-			const description = described.get(name);
-			expect(description, name).toContain("`execution.progress.fieldCounts: unmeasured` means field/attachment counts are null");
-			expect(description, name).toContain("retained native request outcomes, browser timeouts/state, delivered image payloads and independent question blockers");
-			expect(description, name).toContain("Counts do not prove form acceptance.");
-		}
+	it("takes no required argument and holds no scope above read", () => {
+		const { schemas } = tools();
+		for (const name of RETIRED) expect(z.object(schemas.get(name)!).safeParse({}).success, name).toBe(true);
 	});
 });
 
-describe("durable execution projection reaches MCP verbatim (#988)", () => {
-	const EXECUTION = {
-		schemaVersion: 1,
-		lifecycle: { status: "filling", stateVersion: 3, blockReason: null, submitAttempted: false },
-		currentRun: { id: "run-1", kind: "fill", status: "paused", instanceId: "runner-1", mode: "fill_and_review" },
-		checkpoint: { id: "cp-1", phase: "initial", facts: { actions: 1, filled: 0, uploaded: 0, blockers: [], domain: "jobs.example.com" }, directive: { kind: "continue", delivery: "acknowledged_by_runner" } },
-		progress: null,
-		permittedActions: ["resume", "cancel"],
-		directiveReconciliation: "acknowledged",
-	};
+describe("the Jobs-queue runs and the legacy move (#1772)", () => {
+	it("jobs_pipeline_runs reads the instance's Jobs-queue runs and needs only the read scope", async () => {
+		const { seen, call } = tools(["read"]);
+		await call("jobs_pipeline_runs", { instance_id: "t 1" });
+		expect(seen).toEqual([{ url: "https://api.test/v1/instances/t%201/jobs-pipeline", method: "GET", body: undefined }]);
+	});
 
-	it("does not re-project, redact differently, or grant an action over MCP", async () => {
-		const t = tools();
-		vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ item: { key: "app:a1", execution: EXECUTION } }), { status: 200, headers: { "Content-Type": "application/json" } }));
-		const body = JSON.parse(await t.call("get_application", { instance_id: "t1", application_id: "a1" }));
-		expect(body.item.execution).toEqual(EXECUTION);
-		expect(body.item.execution.permittedActions).toEqual(["resume", "cancel"]);
+	it("migrate_legacy_applications is a dry run by default (write scope) and sends no confirmation", async () => {
+		const { seen, call } = tools(["read", "write"]);
+		await call("migrate_legacy_applications", { instance_id: "t1" });
+		expect(seen).toEqual([{ url: "https://api.test/v1/instances/t1/jobs-pipeline/migrate-legacy", method: "POST", body: { dry_run: true } }]);
+	});
+
+	it("a real move needs the destructive scope and confirm equal to the tool name, and sends nothing without them", async () => {
+		const noScope = tools(["read", "write"]);
+		expect(await noScope.call("migrate_legacy_applications", { instance_id: "t1", dry_run: false, confirm: "migrate_legacy_applications" })).toMatch(/requires MCP scope "destructive"/);
+		expect(noScope.seen).toEqual([]);
+		const { seen, call } = tools(["read", "write", "destructive"]);
+		expect(await call("migrate_legacy_applications", { instance_id: "t1", dry_run: false })).toMatch(/requires confirm="migrate_legacy_applications"/);
+		expect(seen).toEqual([]);
+		await call("migrate_legacy_applications", { instance_id: "t1", dry_run: false, confirm: "migrate_legacy_applications" });
+		expect(seen).toEqual([{ url: "https://api.test/v1/instances/t1/jobs-pipeline/migrate-legacy", method: "POST", body: { dry_run: false, confirm: "migrate_legacy_applications" } }]);
 	});
 });
 
@@ -465,7 +302,7 @@ describe("full browser tool acceptance (#1532)", () => {
 		expect(schema.safeParse({ ...base, confirm_full_browser_tools: "yes" }).success).toBe(false);
 		expect(schema.safeParse({ ...base, settings: { toolAccess: "unrestricted" } }).success).toBe(false);
 	});
-	it.each([undefined, "yes", "auto_submit_real_submissions"])("refuses full access without the exact separate acceptance: %s", async (confirm_full_browser_tools) => {
+	it.each([undefined, "yes", "other"])("refuses full access without the exact separate acceptance: %s", async (confirm_full_browser_tools) => {
 		const { seen, call } = tools();
 		expect(await call("set_application_runner_settings", { instance_id: "r1", settings: { toolAccess: "full" }, confirm_full_browser_tools })).toContain('confirm_full_browser_tools="full_playwright_v1"');
 		expect(seen).toEqual([]);
@@ -475,10 +312,8 @@ describe("full browser tool acceptance (#1532)", () => {
 		await call("set_application_runner_settings", { instance_id: "r1", settings: { toolAccess: "full" }, confirm_full_browser_tools: "full_playwright_v1" });
 		expect(seen).toEqual([{ url: "https://api.test/v1/instances/r1/application-runner/settings", method: "PUT", body: { toolAccess: "full", acknowledgeFullBrowserTools: "full_playwright_v1" } }]);
 	});
-	it("full tools still need their own acceptance, and auto-submit cannot ride along", async () => {
+	it("full tools still need their own acceptance", async () => {
 		const { seen, call } = tools();
-		const args = { instance_id: "r1", settings: { toolAccess: "full", autoSubmit: { enabled: true } } };
-		expect(await call("set_application_runner_settings", { ...args, confirm_full_browser_tools: "full_playwright_v1", confirm: "auto_submit_real_submissions" })).toMatch(/Jobs app/);
 		expect(await call("set_application_runner_settings", { instance_id: "r1", settings: { toolAccess: "full" } })).toContain('confirm_full_browser_tools="full_playwright_v1"');
 		expect(seen).toEqual([]);
 	});

@@ -155,7 +155,7 @@ Confirm before destructive actions.
 
 ## What `initialize` Answers
 
-- `serverInfo.version`: `0.1.235`
+- `serverInfo.version`: `0.1.236`
 
 That is the same value the published MCP-registry manifest (`server.json`) carries, and both
 are read from one constant — `MCP_SERVER_VERSION` in `workers/mcp/src/server-version.ts` —
@@ -277,7 +277,7 @@ Destructive or overwrite-style tools require an exact `confirm` value. By conven
 - `coding_run_abandon`: `confirm: "coding_run_abandon"` (#1709)
 - `coding_worktree_discard`: `confirm: "coding_worktree_discard"` (#1709)
 - `coding_worktree_publish`: `confirm: "coding_worktree_publish"` (#1717)
-- `set_application_runner_settings`: `confirm: "auto_submit_real_submissions"` is still the schema value, but enabling auto-submit is refused whatever `confirm` carries: it is the owner-only rule in the Jobs app (#1771); a stored legacy policy can still be turned off
+- `migrate_legacy_applications`: `confirm: "migrate_legacy_applications"`, only for a real run (`dry_run: false`, destructive scope). The dry run is the default and changes nothing (#1772).
 - `remove_repo`: `confirm: "remove_all_repos"`, and only when removing **all** indexed repos
 
 ### Application Runner escalation
@@ -337,7 +337,7 @@ The two published hints are **derived, not hand-maintained per tool**.
 `workers/mcp/src/tool-metadata.ts` classifies every tool `read` / `write` / `runtime` /
 `destructive` in one table, and `annotationsFor()` maps that classification onto the two
 hints. The classification is then derived **back out of the handlers** by `index.test.ts`,
-which drives all 445 tools under two different scope sets and reads the required scope out
+which drives all 447 tools under two different scope sets and reads the required scope out
 of each refusal — so a tool announced read-only that enforces a write gate fails the build
 rather than reaching a host. `conformance.test.ts` asserts the same thing against a real
 `tools/list` response.
@@ -582,7 +582,7 @@ More recipes, with real argument names, are in
 
 ## Tool Surface
 
-The server registers **445 tools**. 416 are always present. The remaining 29 are gated to
+The server registers **447 tools**. 418 are always present. The remaining 29 are gated to
 the console surfaces of the connected user's own subscribed agents, so the surface is
 per-connection:
 
@@ -601,9 +601,9 @@ value — is in
 `apply_to_job` starts a `JOB_APPLY` application — a supported browser-work path (#1062) — and
 always submits for real, so it needs the `destructive` scope. A refused start (no runner, no
 résumé, an application already running) comes back as `Error: …`, never as started. The
-Scout → Tailor → Runner tools are the other path: `triage_application`,
-`generate_application_materials`, then `request_application_review` or
-`start_application_fill`.
+other path is the Jobs queue: the Application Tailor and Runner take their work from the Jobs app on a
+schedule trigger (their runs are listed by `jobs_pipeline_runs`). The old `triage_application`,
+`generate_application_materials`, `request_application_review` and `start_application_fill` tools answer with a pointer to Jobs (#1772).
 
 ## Capabilities
 
@@ -644,7 +644,6 @@ looking and tells the user which console screen to use instead.
 | The Needs you nav badge count (#1640) | A number for the console's nav badge, polled by the layout. The MCP `inbox` tool returns the same waiting set with `counts.total` and the per-kind counts beside the items, so a second tool for the bare number would add nothing. | `check-mcp-parity.mjs` |
 | Deciding or withdrawing an account approval (#1268) | Approving or denying a change the account approval gate is holding is the OWNER's act, at the console or from the push link. An MCP tool for it would let the agent that asked for a change approve its own request with the owner's token, which is exactly what the gate exists to prevent; the API also refuses an approve or deny that arrives with MCP's client marker. MCP follows a held change with `approval_status` and changes the gate's settings with `set_approval_gate` (weakening an enabled gate is itself held). | `check-mcp-parity.mjs` |
 | The fleet telemetry feed (#1259) | A live chart feed for the console's Fleet page: every machine's points in one response, polled about every 30 seconds. MCP keeps the same data per machine and in an agent-sized shape (`list_runner_nodes` for the fleet's latest readings, `runner_resource_history` for one machine's series, paged to the wire budget); a 12,000-point multi-machine payload is not something to hand a model. | `check-mcp-parity.mjs` |
-| The live takeover frame | A live frame feed for the person driving an active takeover or exact-run Application Runner handoff in the console (#1100, #1105). Both ordinary and read-only reconciliation handoffs require the owner-authenticated opaque continuity id. This rule excludes only GET frame transport, never handoff creation, input, resume or end. MCP can inspect retained replay screenshots with `browser_run_screenshots` and `browser_run_screenshot`, and keeps the takeover's record and its moves (`browser_takeover_*`, `resume_instance_takeover`, `end_instance_takeover`). | `check-mcp-parity.mjs` |
 | Approving a machine's device sign-in (`pags login --device`) | Approving mints a full account session for another machine (#1157). That decision belongs to the person signed in on the console, looking at which machine asked and from where — never to an agent holding an MCP token, which could otherwise sign in any machine that showed it a code. | `check-mcp-parity.mjs` |
 | The credentials vault — site logins, passwords, PINs, recovery codes | Secrets. Console → Knowledge → Credentials. | `check-mcp-parity.mjs` |
 | API-key **values** | `keys_status` returns provider names only. There is no reveal tool and no route that returns a stored key, and no tool writes a provider key slot — a key sent through a tool call is a secret in a transcript. The two deliberate exceptions take a credential IN and never return it: `create_http_profile` / `rotate_http_profile_secret` (#1123) and `connect_discord_bot`, which Discord verifies before storing (#1132). Gmail refresh tokens are never revealable at all. | `check-mcp-parity.mjs` |
@@ -662,7 +661,6 @@ looking and tells the user which console screen to use instead.
 | User deletion | Not modelled. | — |
 | Another user's data | Every instance route is owner-scoped server-side. `list_errors` with `scope: "all"` is the only cross-user read and is admin-only. | — |
 | Secure input submission — owner-facing UI only (#906, #908) | The console UI lets the owner submit secret values for agent requests. The agent requests secure input via `secure_input_request` MCP tool and reads status via `secure_input_status`. Only the console UI calls these endpoints to fetch and submit values. | `check-mcp-parity.mjs` |
-| Read-only application reconciliation browser handoff (#1013) | This is an owner-authenticated, opaque-id browser handoff to the exact retained local page. MCP may report durable reconciliation state, but it cannot safely render or operate the owner’s mobile sign-in/CAPTCHA surface; exposing it would turn a bounded human browser step into an agent-controlled input channel. | `check-mcp-parity.mjs` |
 | Permission-recovery decisions and continuation (#1009) | The exact Permissions & Connections control is an explicit owner-facing consent decision. MCP may create a verified `get_console_link(permission_request_id)` handoff, but must not approve, deny, inspect a pending call's arguments, or resume it: an agent-controlled MCP client is not the owner standing at that control, and Ask retains its independent per-call board approval. | `check-mcp-parity.mjs` |
 
 A row with no enforcer is a statement about the surface rather than a rule about routes —
@@ -892,6 +890,6 @@ The original download is bounded to 1MiB. Text pages contain at most 6,000 UTF-1
 
 ### Ended application answers and execution evidence (0.1.208)
 
-For an ended blocked application with recorded questions, `resume_application` saves answers against the exact application/run/state version and returns `outcome: answers_saved`, `resumed: false`. It does not restart that run. The next separately authorized retry receives the latest saved answers; earlier corrections are superseded. Dry-run reads current state and distinguishes this save-only action from resuming a live paused run. Domain approval remains a live-pause action.
+(Retired in 0.1.236, #1772: `resume_application` now answers with a pointer to the Jobs app, where the owner answers a run's question as a decision. What follows describes the record those runs still keep.) For an ended blocked application with recorded questions, `resume_application` saved answers against the exact application/run/state version and returns `outcome: answers_saved`, `resumed: false`. It does not restart that run. The next separately authorized retry receives the latest saved answers; earlier corrections are superseded. Dry-run reads current state and distinguishes this save-only action from resuming a live paused run. Domain approval remains a live-pause action.
 
 Application results and progress retain structured `executionEvidence`: bounded native tool-request totals and non-dispatched requests, image payloads delivered to the acting engine, blocking and optional question counts, browser state and concurrent stop causes. Full native mode reports field/attachment totals as unmeasured, not zero completed fields. Neither native response success nor image delivery proves website acceptance or model understanding. CLI 0.4.222 adds this evidence and a run-bound current account-identity snapshot alongside historical tailoring sources.

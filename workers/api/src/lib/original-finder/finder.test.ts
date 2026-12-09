@@ -189,18 +189,6 @@ describe("a lead outside the target roles and locations is skipped", () => {
 		expect(tools("update_my_lead").map((c) => c.args.no_original_reason)).toEqual(expect.arrayContaining([expect.stringMatching(/^out_of_scope: the title matches none of the target roles/), expect.stringMatching(/^out_of_scope: the location matches none/)]));
 	});
 
-	it("defaults the scope to the Application Runner's auto-submit roles and locations", async () => {
-		setFinder({ dailyCap: 5 });
-		d1.exec(`INSERT INTO agent_instances (id, agent_id, user_id, status, config) VALUES ('r1', 'scout', 'u1', 'active', '{"applicationRunner":{"autoSubmit":{"roles":["platform"],"locations":["melbourne"],"exclude":["graduate"]}}}')`);
-		d1.exec(`INSERT INTO agent_connections (id, user_id, source_instance_id, event_type, target_instance_id, action) VALUES ('c2', 'u1', 't1', 'job.application.materials_ready', 'r1', 'start_application_fill')`);
-		addLead("lead-2", { title: "Graduate Platform Engineer" });
-		addLead("lead-3", { title: "Chef" });
-		for (const id of ["lead-1", "lead-2", "lead-3"]) await queue(id);
-		for (let i = 0; i < 3; i++) await runOriginalFinder(env, T0 + i * 60_000);
-		expect(await row("lead-1")).toMatchObject({ state: "dispatched" });
-		expect(await row("lead-2")).toMatchObject({ state: "out_of_scope" }); // the Runner's exclusion
-		expect(await row("lead-3")).toMatchObject({ state: "out_of_scope" });
-	});
 
 	it("with no roles anywhere nothing qualifies (the Runner's own rule)", async () => {
 		setFinder({ dailyCap: 5 });

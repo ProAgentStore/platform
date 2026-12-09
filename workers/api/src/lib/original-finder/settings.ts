@@ -2,21 +2,20 @@
  * The Original Finder's per-instance settings (#1608), stored at `agent_instances.config.originalFinder`, and the
  * scope that decides which leads are worth researching.
  *
- * Scope: the target roles, locations and exclusions the owner already gave the Application Runner for auto-submit
- * (`applicationRunner.autoSubmit`), unless this Finder has `roles` of its own. A lead outside it is not researched
- * (`no_original_reason: out_of_scope`) and costs no budget.
+ * Scope: this Finder's own target roles, locations and exclusions. A lead outside it is not researched
+ * (`no_original_reason: out_of_scope`) and costs no budget. Auto-submit rules are the Jobs app's (#1772), so the Finder
+ * never reads a Runner's stored policy: with no `roles` set, nothing is in scope.
  */
 import type { Env } from "../../types.js";
 import { readInstanceConfigPair } from "../instance-config.js";
 import { includesAny } from "../local-apply/policy.js";
-import { runnerSettingsFor } from "../local-apply/runner-settings.js";
 
 export const FINDER_SETTINGS_KEY = "originalFinder";
 
 export interface OriginalFinderSettings {
 	/** Research runs started per rolling 24 hours (retries count). */
 	dailyCap: number;
-	/** Empty = follow the Application Runner's auto-submit roles. */
+	/** The target roles. Empty = no scope, so no lead is researched. */
 	roles: string[];
 	locations: string[];
 	exclude: string[];
@@ -63,27 +62,17 @@ export interface FinderScope {
 	locations: string[];
 	exclude: string[];
 	/** Where it came from, for the reason a lead is out of scope. */
-	source: "finder" | "runner" | "none";
+	source: "finder" | "none";
 }
 
-/** The Finder's own roles, else the owner's Application Runner(s) auto-submit criteria: roles and exclusions united, locations only if every Runner restricts them. */
-export async function finderScope(env: Env, uid: string, settings: OriginalFinderSettings): Promise<FinderScope> {
-	if (settings.roles.length) return { roles: settings.roles, locations: settings.locations, exclude: settings.exclude, source: "finder" };
-	const { results } = await env.DB.prepare("SELECT DISTINCT target_instance_id AS id FROM agent_connections WHERE user_id = ?1 AND enabled = 1 AND action = 'start_application_fill'").bind(uid).all<{ id: string }>();
-	const runners = (await Promise.all((results ?? []).map((r) => runnerSettingsFor(env, r.id, uid).catch(() => null)))).flatMap((s) => (s ? [s.autoSubmit] : []));
-	if (!runners.length) return { roles: [], locations: settings.locations, exclude: settings.exclude, source: "none" };
-	const unrestricted = runners.some((r) => !r.locations.length);
-	return {
-		roles: [...new Set(runners.flatMap((r) => r.roles))],
-		locations: settings.locations.length ? settings.locations : unrestricted ? [] : [...new Set(runners.flatMap((r) => r.locations))],
-		exclude: [...new Set([...settings.exclude, ...runners.flatMap((r) => r.exclude)])],
-		source: "runner",
-	};
+/** This Finder's own roles, locations and exclusions; with no roles there is no scope. */
+export function finderScope(settings: OriginalFinderSettings): FinderScope {
+	return { roles: settings.roles, locations: settings.locations, exclude: settings.exclude, source: settings.roles.length ? "finder" : "none" };
 }
 
-/** Null when the lead is worth researching, else why not. The same tests the Runner's auto-submit gate applies to a lead. */
+/** Null when the lead is worth researching, else why not. */
 export function outOfScope(lead: { title?: string; company?: string; location?: string; match_rationale?: string }, scope: FinderScope): string | null {
-	if (!scope.roles.length) return "no target roles are configured (set roles on this Finder, or on the Application Runner's auto-submit)";
+	if (!scope.roles.length) return "no target roles are configured (set roles on this Finder)";
 	if (!includesAny(lead.title, scope.roles)) return "the title matches none of the target roles";
 	if (scope.locations.length && !includesAny(lead.location, scope.locations)) return "the location matches none of the target locations";
 	if ([lead.title, lead.company, lead.match_rationale].some((t) => includesAny(t, scope.exclude))) return "the lead matches an exclusion";

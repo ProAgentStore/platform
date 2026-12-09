@@ -137,14 +137,11 @@ src/
 ├── discord.ts        15 tools — the native Discord bot: status, connect/rotate (verified with Discord, never returned), disconnect, guilds, channels, per-instance channel grants list/grant/revoke (#1132), channel create/update/delete by the owner's bot (#1625), members, channel access and one member's access grant/remove (#1633), and sorting a category's channels by name (#1702)
 ├── release-notes.ts  13 tools — who receives an instance's release notes (get/set), a test note to one granted channel, the delivery trail and its retry/reconcile (#1348), and the Slack bot: status, connect/rotate (verified with Slack, never returned), disconnect, channels, and per-instance channel grants list/grant/revoke (#1217)
 ├── coder-brain.ts    5 tools — the coder brain switch and knobs (#1025, #1027), its questions (#1025), triage reports (#1027) and brain-free auto-pickup (#1233)
-    ├── applications.ts  27 tools — the job-application queue across Scout → Tailor → Runner (#958):
-    │                     list/get/trace, and the typed decisions (triage, tailor, fill, review, retry,
-    │                     resume, cancel) through the console's own action route, the Runner's
-    │                     submission policy (#953), uploaded-source selection/readiness (#1004), and LIVE run visibility (#971) — a Runner's fill
-    │                     runs, one run as it stands now, its supervisor checkpoints, and a Tailor's
-    │                     run (the counterpart of coding_session_capture/coding_timeline), plus bounded
-    │                     browser handoff and read-only uncertain-attempt reconciliation (#1013), and the owner's audited
-    │                     "nothing was submitted" assertion that allows one retry (#1073)
+    ├── applications.ts  13 tools + 15 retired pointers (#1772): the Runner's handoff settings (#953), uploaded-source
+    │                     selection/readiness (#1004), LIVE run visibility (#971), bounded browser handoff and read-only
+    │                     uncertain-attempt reconciliation (#1013). The application queue is the Jobs app's: list_applications,
+    │                     approve_application and the rest answer `moved_to_jobs` (application-retired.ts).
+    │                     jobs-pipeline.ts: jobs_pipeline_runs and the owner-triggered migrate_legacy_applications
     ├── recent.ts         4 tools — the instances this account drove most recently, with run health (#787),
     │                     the whole account's activity, and the tag-filtered fleet snapshot + tags (#961)
     │   ── surface-gated ──
@@ -155,10 +152,10 @@ src/
                           + 3 deprecated aliases of the run tools: start/check/stop_instance_loop (#1243, src/deprecated-alias.ts)
 ```
 
-**445 tool registrations** (`.tool(` in the files above): 21 in `index.ts`, 1 in
+**447 tool registrations** (`.tool(` in the files above): 21 in `index.ts`, 1 in
 `tools/server-info.ts`, 14 in
 `coding-tools.ts`, 2 in `coding-engine-tools.ts`, 2 in `coding-reauth-tools.ts` and 1 in `coding-retarget-tools.ts` — all nineteen behind the `groups.has("coding")` gate — 14 in
-`storage-tools.ts`, and 388 across `instance-tools/`. 416 are always registered; 29 are
+`storage-tools.ts`, and 390 across `instance-tools/`. 418 are always registered; 29 are
 surface-gated (apply=4, repo=3, coding=22).
 
 These counts add up to the headline: 21 + 1 + 14 + 2 + 2 + 1 + 15 + 380 = 437. They said 88 until #602, which made the paragraph sum to 132 — a total the

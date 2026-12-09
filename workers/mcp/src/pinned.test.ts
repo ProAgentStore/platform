@@ -409,12 +409,12 @@ describe("a Tailor's or Runner's pinned session carries the typed application to
 			expect(Object.keys(t?.schema ?? {})).not.toContain("instance_id");
 			expect(Object.keys(t?.schema ?? {})).not.toContain("token");
 		}
-		expect(h.tools.get("start_application_fill")?.config.annotations).toMatchObject({ readOnlyHint: false });
-		expect(h.tools.get("list_applications")?.config.annotations).toMatchObject({ readOnlyHint: true });
-		await h.tools.get("triage_application")!.handler({ action: "defer", application_id: "a1", expected_status: "materials_ready" });
-		const post = h.fetchStub.calls.find((c) => c.method === "POST");
-		expect(post?.url).toBe("https://api.test/v1/instances/runner-1/application-queue/actions");
-		expect(JSON.parse(post?.body ?? "{}")).toEqual({ action: "defer", application_id: "a1", expected_status: "materials_ready" });
+		// #1772: the retired tools are read-only pointers; the live ones keep their TOOL_RISK scope.
+		expect(h.tools.get("start_application_fill")?.config.annotations).toMatchObject({ readOnlyHint: true });
+		expect(h.tools.get("set_application_runner_settings")?.config.annotations).toMatchObject({ readOnlyHint: false });
+		const out = await h.tools.get("triage_application")!.handler({ action: "defer", application_id: "a1", expected_status: "materials_ready" });
+		expect(JSON.stringify(out)).toContain("moved_to_jobs");
+		expect(h.fetchStub.calls.find((c) => c.method === "POST")).toBeUndefined();
 	});
 
 	it("a pinned session on any other kind of agent does not carry them", async () => {

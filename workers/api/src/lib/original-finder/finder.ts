@@ -205,7 +205,7 @@ export async function dispatchNextFinderLead(env: Env, instanceId: string, userI
 	// One lead at a time per runner: while one is being researched nothing else STARTS, but a lead that needs no run is still settled.
 	const busy = !!(await env.DB.prepare("SELECT 1 AS n FROM original_finder_leads WHERE instance_id = ?1 AND state = 'dispatched' LIMIT 1").bind(instanceId).first());
 	const settings: OriginalFinderSettings = await finderSettingsFor(env, instanceId, userId);
-	const scope = await finderScope(env, userId, settings);
+	const scope = finderScope(settings);
 	// Leads that need no run are settled first, so they never wait behind the budget or a busy machine.
 	for (let guard = 0; guard < 25; guard++) {
 		const row = await env.DB.prepare("SELECT * FROM original_finder_leads WHERE instance_id = ?1 AND state = 'queued' AND next_attempt_at <= ?2 ORDER BY next_attempt_at, created_at LIMIT 1").bind(instanceId, now).first<FinderRow>();

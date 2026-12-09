@@ -45,7 +45,6 @@ import type { Env } from "../types.js";
 import { TRIGGER_ACTIONS } from "./trigger-types.js";
 import { startWakeLoop } from "./run-wake-start.js";
 import { runPoTriage } from "./po-triage-wake.js";
-import { startApplicationFillForTrigger } from "./trigger-application-fill.js";
 import type { TriggerAction, TriggerConfig, TriggerEventType, TriggerRow, TriggerType } from "./trigger-types.js";
 export type { TriggerAction, TriggerConfig, TriggerEventType, TriggerRow, TriggerType };
 
@@ -284,16 +283,12 @@ export async function executeTriggerAction(
 		if (!objective) throw new Error("run_local_browser requires config.objective (what to research)");
 		resultPayload = await runLocalBrowserTrigger(env, target, objective);
 	} else if (target.action === "generate_application_materials") {
-		// #956 / #1770: a cron trigger takes its work from the Jobs queue; an approved-lead event starts a PAGS application only
-		// while this Tailor has no such schedule. Deferred: the tailor modules import connections.ts, which imports this module.
+		// #956 / #1770: a cron trigger takes its work from the Jobs queue; an approved-lead event starts nothing (#1772).
+		// Deferred: the tailor modules import connections.ts, which imports this module.
 		resultPayload = await (await import("./application-pipeline/jobs-tailor.js")).generateMaterials(env, target, payload);
 	} else if (target.action === "start_application_fill") {
-		// #957: the payload is #956's job.application.materials_ready. Replay-safe — the run is keyed
-		// on the event id and the application leaves materials_ready once. No runner → 503, so the
-		// outbox retries. Deferred like the Tailor.
-		// #1771: a cron trigger takes its work from the Jobs queue; a tailor's materials_ready event starts a PAGS fill only while
-		// this Runner has no such schedule.
-		resultPayload = await (await import("./application-pipeline/jobs-runner.js")).startFillTrigger(env, target, payload, () => startApplicationFillForTrigger(env, target.instance_id, target.user_id, payload, config));
+		// #1771: a cron trigger takes its work from the Jobs queue; a tailor's materials_ready event starts nothing (#1772). Deferred like the Tailor.
+		resultPayload = await (await import("./application-pipeline/jobs-runner.js")).startFillTrigger(env, target, payload);
 	} else if (target.action === "find_original_posting") {
 		// #1608: the payload is #1607's job.lead.original_missing. Queued, not researched, here: the cron paces the runs.
 		const { queueOriginalFinding } = await import("./original-finder/finder.js");

@@ -20,10 +20,10 @@
  */
 
 /** Every tool the server can register, with all surfaces gated on. */
-export const MCP_TOOL_COUNT = 445;
+export const MCP_TOOL_COUNT = 447;
 
 /** Registered for every connection, whatever the user is subscribed to. */
-export const MCP_TOOL_ALWAYS_ON = 416;
+export const MCP_TOOL_ALWAYS_ON = 418;
 
 /** Registered only when the user has an agent with the matching console surface
  *  (`apply`, `repo`, `coding`) — so a Repo Chat user never sees `apply_to_job`. */
@@ -76,4 +76,5 @@ export const TOOL_COUNT_CEILINGS: ReadonlyArray<{ count: number; issue: string; 
 	{ count: 442, issue: "#1701", date: "2026-11-25", reason: "coding_stashes / coding_stash_drop: a repo's stash inventory and inspection on the machine that holds the checkout (immutable SHA, date, message, base, attribution only where the stash's own message says it, changed paths with what the default branch already holds), and dropping one stash by its exact SHA with a preview, destructive gate, readback and receipt. stash_checkout creates stashes and cannot list, inspect or remove one, and a terminal pane would address `stash@{n}`, whose index shifts under concurrent stashes. Two tools because the scopes differ: the read is read, the drop is destructive and confirmed." },
 	{ count: 444, issue: "#1709", date: "2026-11-25", reason: "coding_run_abandon / coding_worktree_discard: the owner ends a run for good (its questions cleared so nothing can resume it) and removes one run's isolated checkout on its machine after a preview. Both are destructive scope, exact confirm, dry run and audited like the branch and stash tools, and no agent tool reaches either." },
 	{ count: 445, issue: "#1717", date: "2026-11-25", reason: "coding_worktree_publish: the owner publishes the isolated worktree of a run they ended by hand, with the same read-back and the repository's stored direct-or-pull-request choice as an automatic run end. Destructive scope, exact confirm, dry run and audited like coding_worktree_discard; no agent tool reaches it." },
+	{ count: 447, issue: "#1772", date: "2026-12-09", reason: "jobs_pipeline_runs and migrate_legacy_applications: the Jobs-queue runs of an instance, and the one-off, owner-triggered move of the legacy PAGS applications into Jobs and CV (dry run first, destructive scope and exact confirm for a real run). The fifteen retired application tools stay registered as pointers to Jobs, so the surface only grows by these two." },
 ];

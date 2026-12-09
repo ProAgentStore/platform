@@ -34,11 +34,8 @@ async function harness(scopes: Array<"read" | "write" | "runtime" | "destructive
 	return { calls, call };
 }
 
-describe.each([
-	["repair_job_leads", "/v1/instances/scout/gmail-scout/repair-leads", "repair"],
-	["rekey_job_applications", "/v1/instances/tailor/job-applications/rekey", "rekey"],
-])("%s (#1610)", (tool, path, key) => {
-	const id = tool === "repair_job_leads" ? "scout" : "tailor";
+describe.each([["repair_job_leads", "/v1/instances/scout/gmail-scout/repair-leads", "repair"]])("%s (#1610)", (tool, path, key) => {
+	const id = "scout";
 	it("defaults to a dry run: the route is asked for dry_run true and its result comes back as is", async () => {
 		const { calls, call } = await harness();
 		const out = JSON.parse(await call(tool, { instance_id: id }));

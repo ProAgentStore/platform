@@ -95,12 +95,6 @@ const EXCLUSIONS = [
 		match: /^GET \/v1\/terminals\/resources$/,
 	},
 	{
-		label: "The live takeover frame",
-		why:
-			"A live frame feed for the person driving an active takeover or exact-run Application Runner handoff in the console (#1100, #1105). Both ordinary and read-only reconciliation handoffs require the owner-authenticated opaque continuity id. This rule excludes only GET frame transport, never handoff creation, input, resume or end. MCP can inspect retained replay screenshots with `browser_run_screenshots` and `browser_run_screenshot`, and keeps the takeover's record and its moves (`browser_takeover_*`, `resume_instance_takeover`, `end_instance_takeover`).",
-		match: /^GET \/v1\/instances\/\{\}\/(?:takeover\/\{\}\/frame|application-runs\/\{\}\/(?:reconciliation\/)?handoff\/frame)$/,
-	},
-	{
 		label: "Approving a machine's device sign-in (`pags login --device`)",
 		why:
 			"Approving mints a full account session for another machine (#1157). That decision belongs to the person signed in on the console, looking at which machine asked and from where — never to an agent holding an MCP token, which could otherwise sign in any machine that showed it a code.",
@@ -198,12 +192,6 @@ const EXCLUSIONS = [
 		why:
 			"The console UI lets the owner submit secret values for agent requests. The agent requests secure input via `secure_input_request` MCP tool and reads status via `secure_input_status`. Only the console UI calls these endpoints to fetch and submit values.",
 		match: /^(GET|POST) \/v1\/instances\/\{\}\/secure-inputs/,
-	},
-	{
-		label: "Read-only application reconciliation browser handoff (#1013)",
-		why:
-			"This is an owner-authenticated, opaque-id browser handoff to the exact retained local page. MCP may report durable reconciliation state, but it cannot safely render or operate the owner\u2019s mobile sign-in/CAPTCHA surface; exposing it would turn a bounded human browser step into an agent-controlled input channel.",
-		match: /^GET \/v1\/instances\/\{\}\/application-reconciliation-handoffs\/\{\}$/,
 	},
 	{
 		label: "Permission-recovery decisions and continuation (#1009)",

@@ -3,7 +3,6 @@
  * `instance_id` AND `user_id`, so a missed ownership check cannot become a cross-tenant read.
  */
 import type { Env } from "../../types.js";
-import { workKeyForLead } from "../job-lead-triage.js";
 import { traceUrl } from "../local-apply/contract.js";
 import {
 	LOCAL_ARTIFACT_AUTH_MODES,
@@ -326,26 +325,6 @@ export async function writeBackToLead(env: DB, userId: string, applicationId: st
 	}
 }
 
-type ApplicationMirror = (env: Env, userId: string, applicationId: string) => Promise<void>;
-let mirror: ApplicationMirror | null = null;
-/**
- * Where an application's changes are mirrored to the CV app (#1624). Registered once by the Worker entry
- * (index.ts) rather than imported here: the mirror reaches the whole tool/trigger graph, which reaches back to this store.
- */
-export function setApplicationMirror(fn: ApplicationMirror | null): void {
-	mirror = fn;
-}
-
-/** Tell the mirror an application changed. Never throws and never blocks the move; the per-minute sweep retries what it could not do. */
-export async function mirrorApplication(env: DB, userId: string, applicationId: string): Promise<void> {
-	if (!env.AGENT || !mirror) return;
-	try {
-		await mirror(env as Env, userId, applicationId);
-	} catch {
-		// Best-effort by design: the mirror records its own failures, and syncPendingToCv retries.
-	}
-}
-
 /** The cron backstop: re-send the state of applications that moved recently. Idempotent on the lead's side. */
 export async function syncLeadWritebacks(env: DB, sinceMs: number, limit = 50): Promise<number> {
 	const { results } = await env.DB.prepare(
@@ -368,142 +347,6 @@ export async function syncLeadWritebacks(env: DB, sinceMs: number, limit = 50): 
 export async function getApplication(env: DB, instanceId: string, userId: string, id: string): Promise<JobApplication | null> {
 	const row = await env.DB.prepare("SELECT * FROM job_applications WHERE id = ?1 AND instance_id = ?2 AND user_id = ?3").bind(id, instanceId, userId).first<AppRow>();
 	return row ? presentApp(row) : null;
-}
-
-export async function getApplicationByKey(env: DB, instanceId: string, userId: string, key: string): Promise<JobApplication | null> {
-	const row = await env.DB.prepare("SELECT * FROM job_applications WHERE instance_id = ?1 AND user_id = ?2 AND idempotency_key = ?3").bind(instanceId, userId, key).first<AppRow>();
-	return row ? presentApp(row) : null;
-}
-
-/** The identity (#1606) of the posting an application was made for, from the lead it stored. */
-function leadIdentityOf(leadJson: string | null): string | null {
-	const lead = json<{ leadUrl?: string; lead?: { url?: string; source?: string } }>(leadJson);
-	return workKeyForLead({ url: lead?.leadUrl || lead?.lead?.url, source: lead?.lead?.source });
-}
-
-/**
- * An application keyed in the pre-#1606 form (`url:<url as mailed>`) for the same posting as `workKey`.
- * Until every row is re-keyed (see {@link rekeyApplications}) this keeps a missed row blocking a second
- * application: `url:https://au.seek.com/job/1` is the same job as `seek:1`. Remove once migrated (#1609).
- */
-async function legacyApplicationForWorkKey(env: DB, instanceId: string, userId: string, workKey: string): Promise<AppRow | null> {
-	const { results } = await env.DB.prepare("SELECT * FROM job_applications WHERE instance_id = ?1 AND user_id = ?2 AND work_key LIKE 'url:%' AND work_key != ?3").bind(instanceId, userId, workKey).all<AppRow>();
-	return (results ?? []).find((r) => leadIdentityOf(r.lead) === workKey) ?? null;
-}
-
-/** The other replay boundary: one posting may have many source events, but only one
- * application in the Tailor instance that owns it. */
-export async function getApplicationByWorkKey(env: DB, instanceId: string, userId: string, workKey: string): Promise<JobApplication | null> {
-	const row = (await env.DB.prepare("SELECT * FROM job_applications WHERE instance_id = ?1 AND user_id = ?2 AND work_key = ?3").bind(instanceId, userId, workKey).first<AppRow>()) ?? (await legacyApplicationForWorkKey(env, instanceId, userId, workKey));
-	return row ? presentApp(row) : null;
-}
-
-export interface ApplicationRekeyReport {
-	dryRun: boolean;
-	scanned: number;
-	rekeyed: number;
-	/** Applications whose lead gives no identity: left alone. */
-	unidentifiable: number;
-	/** Two applications for one job: both left as they are. Never merged or deleted. */
-	collisions: Array<{ workKey: string; applicationIds: string[] }>;
-}
-
-/**
- * Re-key one Tailor's applications to the current job identity (#1609). Idempotent. Two applications
- * that resolve to one key are reported and left untouched.
- */
-export async function rekeyApplications(env: DB, instanceId: string, userId: string, opts: { dryRun: boolean }): Promise<ApplicationRekeyReport> {
-	const { results } = await env.DB.prepare("SELECT id, work_key, lead FROM job_applications WHERE instance_id = ?1 AND user_id = ?2").bind(instanceId, userId).all<{ id: string; work_key: string | null; lead: string | null }>();
-	const rows = results ?? [];
-	const report: ApplicationRekeyReport = { dryRun: opts.dryRun, scanned: rows.length, rekeyed: 0, unidentifiable: 0, collisions: [] };
-	const target = rows.map((r) => ({ ...r, next: leadIdentityOf(r.lead) }));
-	const byKey = new Map<string, string[]>();
-	for (const r of target) if (r.next) byKey.set(r.next, [...(byKey.get(r.next) ?? []), r.id]);
-	for (const [workKey, applicationIds] of byKey) if (applicationIds.length > 1) report.collisions.push({ workKey, applicationIds });
-	for (const r of target) {
-		if (!r.next) {
-			report.unidentifiable++;
-			continue;
-		}
-		if (r.work_key === r.next || (byKey.get(r.next)?.length ?? 0) > 1) continue;
-		report.rekeyed++;
-		if (!opts.dryRun) await env.DB.prepare("UPDATE job_applications SET work_key = ?1 WHERE id = ?2 AND instance_id = ?3 AND user_id = ?4").bind(r.next, r.id, instanceId, userId).run();
-	}
-	return report;
-}
-
-export async function listApplications(env: DB, instanceId: string, userId: string, opts: { status?: ApplicationStatus; limit: number }): Promise<JobApplication[]> {
-	const { results } = await env.DB.prepare(
-		`SELECT * FROM job_applications WHERE instance_id = ?1 AND user_id = ?2 AND (?3 IS NULL OR status = ?3) ORDER BY created_at DESC, id DESC LIMIT ?4`,
-	)
-		.bind(instanceId, userId, opts.status ?? null, opts.limit)
-		.all<AppRow>();
-	return (results ?? []).map(presentApp);
-}
-
-/**
- * Create the application for one approved lead version — or return the one that already exists.
- * `ON CONFLICT DO NOTHING` on the idempotency key, so two deliveries racing on the same event
- * cannot both create one.
- */
-export async function claimApplication(
-	env: DB,
-	a: {
-		id: string;
-		instanceId: string;
-		userId: string;
-		sourceInstanceId: string;
-		leadId: string;
-		lifecycleVersion: number;
-		key: string;
-		workKey?: string | null;
-		lead: unknown;
-		status: "tailoring" | "blocked";
-		blockReason?: string;
-		blockQuestions?: string[];
-		now: number;
-	},
-): Promise<{ created: boolean; app: JobApplication }> {
-	// A pre-#1609 row for this same posting still counts: a second application must not start beside it.
-	const legacy = a.workKey ? await legacyApplicationForWorkKey(env, a.instanceId, a.userId, a.workKey) : null;
-	if (legacy) return { created: false, app: presentApp(legacy) };
-	const res = await env.DB.prepare(
-		`INSERT INTO job_applications (id, instance_id, user_id, source_instance_id, lead_id, lifecycle_version, idempotency_key, work_key, status, lead, block_reason, block_questions, created_at, updated_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
-		 ON CONFLICT DO NOTHING`,
-	)
-		.bind(
-			a.id,
-			a.instanceId,
-			a.userId,
-			a.sourceInstanceId,
-			a.leadId,
-			a.lifecycleVersion,
-			a.key,
-			a.workKey ?? null,
-			a.status,
-			JSON.stringify(a.lead ?? null),
-			a.blockReason ?? null,
-			a.blockQuestions ? JSON.stringify(a.blockQuestions) : null,
-			a.now,
-		)
-		.run();
-	const byEvent = await getApplicationByKey(env, a.instanceId, a.userId, a.key);
-	if (byEvent && a.workKey && byEvent.workKey && byEvent.workKey !== a.workKey) throw new Error("Application event id is already bound to another work key");
-	const app = byEvent ?? (a.workKey ? await getApplicationByWorkKey(env, a.instanceId, a.userId, a.workKey) : null);
-	if (!app) throw new Error("Application claim did not return an application");
-	const created = (res.meta?.changes ?? 0) > 0;
-	// The lifecycle audit (#958) starts here: version 0, the application's creation from the approved lead.
-	if (created) {
-		await env.DB.prepare(
-			`INSERT OR IGNORE INTO job_application_events (id, application_id, instance_id, user_id, version, from_status, to_status, actor, actor_instance_id, run_id, reason, created_at)
-			 VALUES (?1, ?2, ?3, ?4, 0, 'apply_requested', ?5, 'system', ?3, NULL, ?6, ?7)`,
-		)
-			.bind(crypto.randomUUID(), app.id, a.instanceId, a.userId, a.status, a.blockReason ?? null, a.now)
-			.run();
-	}
-	if (created) await writeBackToLead(env, a.userId, app.id);
-	return { created, app };
 }
 
 export interface ApplicationSettle {
@@ -555,7 +398,6 @@ export async function settleApplication(env: DB, instanceId: string, userId: str
 	const settled = !!(await env.DB.prepare("SELECT 1 AS ok FROM job_application_events WHERE id = ?1").bind(auditId).first<{ ok: number }>());
 	if (settled) {
 		await writeBackToLead(env, userId, id);
-		await mirrorApplication(env, userId, id);
 	}
 	return settled;
 }

@@ -38,9 +38,9 @@ is already running on that instance (409 — single-flight, enforced atomically,
 or a console/chat race cannot start two). A start that succeeds opens a spend pool and a run row,
 so `stop_work` can end it.
 
-The other supported path is the owner-controlled pipeline: triage a lead with the Job Search Scout
-(`triage_application`), `generate_application_materials` through the Application Tailor, then
-`request_application_review` or `start_application_fill` with the Application Runner.
+The other supported path is the Jobs queue (#1768): applications, their decisions, approvals and the
+auto-submit rule live in the Jobs app and their documents in the CV app. The Application Tailor and Runner take
+work from the Jobs queue on a schedule trigger; PAGS holds only the agents, instances and runs.
 
 ## Application authentication: required behavior and current limits
 

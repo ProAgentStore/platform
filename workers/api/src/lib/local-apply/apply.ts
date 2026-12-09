@@ -80,7 +80,6 @@ import { claimQueuedDispatch, instancesWithQueuedRuns, nextDueQueuedRun, noteQue
 import { QUEUE_MAX_ATTEMPTS, refusalVerdict } from "../applications/work-queue.js";
 import { clipMarked } from "../clip-marked.js";
 import { cliAtLeast } from "../runner-upgrade.js";
-import { syncApplicationCard } from "../applications/application-board.js";
 import { deepLinkFor } from "../console-links.js";
 import { approvalStageOf, approvalState } from "./approval.js";
 import { requestOwnerAttention } from "../owner-attention.js";
@@ -411,8 +410,6 @@ export async function startApplicationFill(env: Env, instanceId: string, uid: st
 		}
 		if (refusal.defer) run = (await getApplyRun(env, instanceId, uid, runId)) ?? run;
 	}
-	// #978: on the board the moment it starts, not when it ends.
-	await syncApplicationCard(env, uid, run, "fill");
 	return { kind: "started", application: (await getOwnedApplication(env, uid, applicationId)) as JobApplication, run };
 }
 
@@ -667,7 +664,6 @@ async function syncApplyRunFromRunner(env: Env, uid: string, run: ApplyRun, now:
 		const result = run.result === null ? null : acceptedResult(run, run.result);
 		if (result) {
 			await reconcileResultOutcome(env, uid, run, result, now, true);
-			await syncApplicationCard(env, uid, run, "fill");
 		}
 		return run;
 	}
@@ -798,16 +794,6 @@ async function syncApplyRunFromRunner(env: Env, uid: string, run: ApplyRun, now:
 		// Re-read the state/cursor after delivery before polling again (#982/#1524).
 		if (runnerStateMayHaveChanged) return syncApplyRun(env, uid, (await getApplyRun(env, current.instanceId, uid, current.id)) ?? current, now);
 	}
-	// #978 — the card follows the run through every transition this function makes: running, the
-	// checkpoint pause (with the checkpoint and its directive, which is what the board shows as
-	// "awaiting review"), and each terminal outcome. One choke point, because every runner-reported
-	// change comes through here; wiring the individual settle paths is how a stale card happens.
-	const cardCheckpoint = current.status === "paused" && current.pause?.reason === "supervisor_checkpoint"
-		? (await listSupervisorCheckpoints(env, current).catch(() => []))
-				.map((c) => ({ checkpointId: c.checkpointId, phase: c.facts.phase, directive: c.directive?.directive ?? null }))
-				.at(-1) ?? null
-		: null;
-	await syncApplicationCard(env, uid, current, "fill", { checkpoint: cardCheckpoint });
 	return current;
 }
 
@@ -878,23 +864,6 @@ export async function cancelApplyRun(env: Env, uid: string, run: ApplyRun, now =
 	if (!cancelled) throw new HttpError(409, "The run changed while cancelling — reload it.");
 	await move(env, uid, run.applicationId, ["filling", "blocked", "awaiting_review"], { actor: "owner", actorInstanceId: run.instanceId, runId: run.id, expectRun: run.id, to: "blocked", reason: "cancelled_by_owner", questions: ["You cancelled this application run."] }, now);
 	return cancelled;
-}
-
-/**
- * The event an OWNER-started fill dispatches from (#1022). The first fill keeps the Tailor's own
- * `materials_ready` event, so a redelivered connection still converges on that one run. Once ANY fill
- * has run, that key is spent: `startApplicationFill` returns the run recorded under it as `existing`
- * BEFORE it looks at the application, so an owner's Request review, Start fill or Approve & proceed on
- * an application back at `materials_ready` (after a retry whose dispatch was refused, say) answered
- * with the long-ended first run and never moved the card — and an Approve recorded an authorization
- * no run would ever spend. Such a start uses the same per-attempt key {@link retryFill} does: a
- * repeated click on the same state still finds the run it started; a new decision starts a new one.
- */
-export function ownerFillEvent(app: JobApplication): Record<string, unknown> | null {
-	const ready = app.readyEvent as { eventId?: unknown } | null;
-	if (!ready || typeof ready.eventId !== "string") return null;
-	if (!app.fillRunId) return app.readyEvent as Record<string, unknown>;
-	return { eventId: `${ready.eventId}:retry:${app.stateVersion}`, applicationId: app.id, tailorInstanceId: app.instanceId };
 }
 
 /**

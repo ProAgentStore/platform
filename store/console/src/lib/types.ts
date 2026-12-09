@@ -936,6 +936,32 @@ export interface ApplicationTraceView {
 	entries: ApplicationTraceEntry[];
 }
 
+/** `GET /v1/instances/:id/jobs-pipeline` (workers/api/src/routes/instances-jobs-pipeline.ts, #1772). */
+export interface JobsPipelineView {
+	board: string;
+	runs: Array<{ id: string; kind: "tailor" | "fill"; status: string; jobsApplicationId: string; link: string; error: string | null; createdAt: number; endedAt: number | null }>;
+	problem?: { kind: string; detail: string };
+	legacyApplications: number;
+}
+
+/** `POST /v1/instances/:id/jobs-pipeline/migrate-legacy`. */
+export interface LegacyMigrationResponse {
+	migration: LegacyMigrationView;
+}
+
+/** Copy of `LegacyMigrationReport` (workers/api/src/lib/application-pipeline/legacy-migration.ts, #1772). */
+export interface LegacyMigrationView {
+	dryRun: boolean;
+	instanceId: string;
+	found: number;
+	missingGrants: string[];
+	applications: Array<{ legacyId: string; title: string; company: string; legacyStatus: string; jobsStatus: string; documents: string[]; questions: number; outcome: "would_migrate" | "migrated" | "kept" | "failed"; jobsApplicationId?: string; link?: string; legacyRow?: "deleted" | "emptied"; reason?: string }>;
+	migrated: number;
+	kept: number;
+	failed: number;
+	board: string;
+}
+
 export interface ConnectionDeliveryList {
 	deliveries: Array<{ id: string; connectionId: string; status: string; eventType: string; lastError: string | null; createdAt: string }>;
 }
@@ -957,7 +983,7 @@ export interface ApplicationRunnerSettingsView {
 		maxActions: number;
 		signInEmail: string | null; // #1106: the SEEK account's address, for the email-code sign-in
 		accountCreation?: boolean; // Legacy saved flag; #1422 retired its executor. Does not enable registration or recovery.
-		autoSubmit: { roles: string[]; locations: string[]; exclude: string[] }; // the Original Finder's fallback scope; auto-submit itself is the Jobs app's (#1771)
+		autoSubmit: { roles: string[]; locations: string[]; exclude: string[] }; // retired (#1772): always the defaults. Auto-submit is the Jobs app's owner-only rule.
 	};
 	toolAccessDisclosure?: { revision: "full_playwright_v1"; title: string; risks: string[] };
 	error?: string;

@@ -194,7 +194,7 @@ describe("against the real server, over a real client", () => {
 	});
 
 	it("the corpus totals are pinned, so a surface change that moves them is a decision", () => {
-		expect(report.sloppy).toEqual({ calls: 24, firstCallSuccess: 0, effective: 11, noted: 5, deprecated: 4, invalidInput: 2, unknownTool: 2, wrongTool: 16 });
+		expect(report.sloppy).toEqual({ calls: 24, firstCallSuccess: 0, effective: 11, noted: 6, deprecated: 4, invalidInput: 2, unknownTool: 2, wrongTool: 16 }); // #1772: approve_application is a pointer now, and the pointer is one more noted answer
 	});
 
 	it("restores the real fetch when a session closes", async () => {

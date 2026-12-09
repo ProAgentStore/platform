@@ -8407,30 +8407,6 @@ paths:
         "200": { description: "`{ repair: { dryRun, scanned, rekeyed, duplicatesLinked, repostsLinked, searchPagesArchived, companiesFilled, protectedKept, truncated } }`", content: { application/json: { schema: { type: object } } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
-  /v1/instances/{instanceId}/job-applications/rekey:
-    post:
-      summary: Re-key a Tailor's applications to the current job identity
-      description: |
-        One-off, idempotent (#1609). Sets each application's `work_key` to the identity of the posting its lead
-        stored (`seek:<id>`, `indeed:<jk>`, `pageup:<host>:<id>`, else the canonical URL). A DRY RUN unless the
-        body is `{ "dry_run": false }`. Two applications for one job are reported under `collisions` and left
-        as they are: nothing is merged or deleted.
-      operationId: rekeyJobApplications
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                dry_run: { type: boolean, default: true }
-      responses:
-        "200": { description: "`{ rekey: { dryRun, scanned, rekeyed, unidentifiable, collisions: [{ workKey, applicationIds }] } }`", content: { application/json: { schema: { type: object } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
   /v1/instances/{instanceId}/gmail-scout/status:
     get:
       summary: Gmail Job Search Scout scan status
@@ -10687,121 +10663,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
-  /v1/instances/{instanceId}/applications:
-    get:
-      summary: List job applications
-      description: Application records the Tailor holds, newest first. Artifact handles (owner-visible path + sha256) only — never document content.
-      operationId: listJobApplications
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-        - { name: status, in: query, schema: { type: string, enum: [tailoring, materials_ready, filling, awaiting_review, submitted, blocked, deferred, failed, cancelled, archived] } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
-      responses:
-        "200":
-          description: The applications.
-          content:
-            application/json:
-              schema: { type: object, properties: { applications: { type: array, items: { $ref: "#/components/schemas/JobApplication" } }, limit: { type: integer }, note: { type: string } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    post:
-      summary: Tailor application materials for an approved lead
-      description: |
-        The same start path a `generate_application_materials` connection uses: the body is the
-        `job.lead.apply_requested` event (#955), bare or as `{event}`. Keyed on its `eventId`, so a
-        replay returns the existing application (200, `outcome: existing`) and never starts a second
-        run. Dispatches `local_artifact.generate` to the owner's runner, where a locally signed-in
-        Codex or Claude Code CLI (machine login / subscription — never a provider API key) writes a
-        résumé and cover letter under `<workspace>/applications/<leadId>/<runId>/`. A malformed lead
-        or invalid settings is recorded `blocked` without dispatching. 503 when no runner is connected
-        (nothing is recorded, so a connection delivery is retried). On completion the application
-        moves to `materials_ready` and emits `job.application.materials_ready` exactly once.
-      operationId: startJobApplication
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object, additionalProperties: true }
-      responses:
-        "200": { description: "The existing application for this event.", content: { application/json: { schema: { $ref: "#/components/schemas/JobApplicationStart" } } } }
-        "201": { description: "A new application (started, or blocked with its reason).", content: { application/json: { schema: { $ref: "#/components/schemas/JobApplicationStart" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "503": { description: No runner is connected. }
-
-  /v1/instances/{instanceId}/applications/{applicationId}:
-    get:
-      summary: Read a job application and its tailoring run
-      description: Pulls a running tailoring run from the runner first, so the answer is current. The run's trace holds handles (role, path, sha256, counts) only.
-      operationId: getJobApplication
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-        - { name: applicationId, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: "The application and its run.", content: { application/json: { schema: { $ref: "#/components/schemas/JobApplicationStart" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /v1/instances/{instanceId}/applications/{applicationId}/cancel:
-    post:
-      summary: Cancel tailoring
-      description: Stops the CLI on the runner and marks the run and application `cancelled`. Touches nothing external.
-      operationId: cancelJobApplication
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-        - { name: applicationId, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: "The cancelled application and run.", content: { application/json: { schema: { $ref: "#/components/schemas/JobApplicationStart" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-
-  /v1/instances/{instanceId}/applications/{applicationId}/transfer:
-    post:
-      summary: Transfer one reviewed Tailor material set to a Runner
-      description: |
-        A receipt-backed, owner-scoped exception for ONE exact `materials_ready` set through ONE
-        existing paused Tailor → Runner connection. The edge remains paused; unrelated events are
-        not delivered. Both reviewed SHA-256 values and the application state version must match.
-        The Runner is forced into fill-and-review mode: this endpoint never enables auto-submit,
-        changes a cap, or submits an application.
-      operationId: transferPreparedApplication
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-        - { name: applicationId, in: path, required: true, schema: { type: string } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [expected_status, expected_version, resume_sha256, cover_letter_sha256, destination_runner_instance_id, connection_id, idempotency_key]
-              properties:
-                expected_status: { type: string, enum: [materials_ready] }
-                expected_version: { type: integer, minimum: 0 }
-                resume_sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
-                cover_letter_sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
-                destination_runner_instance_id: { type: string }
-                connection_id: { type: string }
-                idempotency_key: { type: string, maxLength: 300 }
-      responses:
-        "200": { description: Durable transfer receipt and current delivery/run status. }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "503": { description: Receipt or delivery could not be recovered safely. }
-
   /v1/instances/{instanceId}/application-runner/settings:
     get:
       summary: Read the Application Runner settings
@@ -10844,6 +10705,49 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /v1/instances/{instanceId}/jobs-pipeline:
+    get:
+      summary: The instance's runs against the Jobs application queue
+      description: |
+        The Application Tailor's and Runner's runs against the Jobs app's queue, newest first (up to 50), each with
+        its opaque Jobs application id and link (#1772). `problem` names why the pipeline is paused (a missing grant,
+        an unconnected account); `legacyApplications` counts old PAGS applications still to move. The application,
+        its decisions and documents live in Jobs and CV, never in PAGS.
+      operationId: getJobsPipeline
+      tags: [Instances]
+      parameters:
+        - { $ref: "#/components/parameters/InstanceId" }
+      responses:
+        "200": { description: "`{ runs, problem, legacyApplications, board }`", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/instances/{instanceId}/jobs-pipeline/migrate-legacy:
+    post:
+      summary: Move the legacy PAGS applications into the Jobs app
+      description: |
+        One-off, idempotent, owner-triggered (#1772). Each legacy application becomes a Jobs application (external id =
+        its PAGS id), its documents go to CV keyed by the Jobs application id, and open questions become Jobs decisions.
+        A DRY RUN unless the body is `{ "dry_run": false, "confirm": "migrate_legacy_applications" }`; a real run without
+        the exact confirmation is 400. PAGS rows are deleted only after the Jobs application and every CV document are
+        read back; nothing is submitted.
+      operationId: migrateLegacyApplications
+      tags: [Instances]
+      parameters:
+        - { $ref: "#/components/parameters/InstanceId" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dry_run: { type: boolean, default: true }
+                confirm: { type: string }
+      responses:
+        "200": { description: "The migration report: per application, what moved, what was verified and whether the PAGS row was removed.", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/instances/{instanceId}/application-runs:
     get:
       summary: List application fill runs
@@ -10860,34 +10764,6 @@ paths:
               schema: { type: object, properties: { runs: { type: array, items: { type: object, additionalProperties: true } }, limit: { type: integer }, note: { type: string } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
-    post:
-      summary: Fill an application whose materials are ready
-      description: |
-        The same start path a `start_application_fill` connection uses (#957): the body is the
-        `job.application.materials_ready` event (#956), bare or as `{event}`. Keyed on its `eventId`,
-        and the application leaves `materials_ready` exactly once, so a replay returns the existing
-        run (200, `outcome: existing`). Evaluates the submit gate — `fill_and_review` unless every
-        check passes — then dispatches `local_browser.apply` to the owner's runner, where a locally
-        signed-in Codex or Claude Code CLI fills the form through the apply bridge. 503 when no
-        runner is connected (nothing is recorded); 409 when this is not an Application Runner or a
-        final submit was already attempted for the application.
-      operationId: startApplicationRun
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object, additionalProperties: true }
-      responses:
-        "200": { description: "The existing run for this event or application.", content: { application/json: { schema: { $ref: "#/components/schemas/ApplicationRunStart" } } } }
-        "201": { description: "A new run.", content: { application/json: { schema: { $ref: "#/components/schemas/ApplicationRunStart" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "503": { description: No runner is connected. }
 
   /v1/instances/{instanceId}/application-runs/{runId}:
     get:
@@ -11130,118 +11006,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
-
-  /v1/instances/{instanceId}/application-queue:
-    get:
-      summary: The job-application queue (Applications control surface)
-      description: |
-        The whole queue across the owner's Scout → Tailor → Runner pipeline, found from any member
-        instance through the owner's connections (#958): leads with no application yet (new,
-        apply_requested, skipped, deferred, archived) and applications (tailoring through submitted,
-        blocked, failed). Each item carries its status and compare-and-set version, the actions it
-        allows, artifact handles, the submit-policy preview and pause reasons — never lead contact
-        data, document text or typed values. Also counts per status, today's auto-submit allowance per
-        Runner, and the outbox health of the connections that carry the flow. The same data the
-        `list_applications` MCP tool returns.
-      operationId: getApplicationQueue
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-        - { name: status, in: query, schema: { type: string, enum: [new, apply_requested, tailoring, materials_ready, filling, awaiting_review, submitted, blocked, deferred, skipped, archived, failed] } }
-        - { name: sort, in: query, schema: { type: string, enum: [updated, title] } }
-        - { name: company, in: query, description: Case-insensitive "contains"., schema: { type: string } }
-        - { name: role, in: query, description: Matched against the job title., schema: { type: string } }
-        - { name: source, in: query, schema: { type: string } }
-        - { name: url, in: query, schema: { type: string } }
-        - { name: since, in: query, description: ISO date/time — items updated at or after it., schema: { type: string } }
-        - { name: until, in: query, description: ISO date/time — items updated before it., schema: { type: string } }
-      responses:
-        "200": { description: The queue., content: { application/json: { schema: { type: object, additionalProperties: true } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: The instance is not part of an application pipeline. }
-
-  /v1/instances/{instanceId}/application-queue/item:
-    get:
-      summary: One queue item, current
-      operationId: getApplicationQueueItem
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-        - { name: application_id, in: query, schema: { type: string } }
-        - { name: scout_instance_id, in: query, schema: { type: string } }
-        - { name: record_id, in: query, schema: { type: string } }
-      responses:
-        "200": { description: "`{ item }`.", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  /v1/instances/{instanceId}/application-queue/actions:
-    post:
-      summary: Perform one typed action on a lead or application
-      description: |
-        apply · skip · defer · archive · mark_not_interested · generate_materials · retry_tailoring ·
-        start_fill · request_review · retry_fill · cancel · resume. An Apply on a lead whose job (job id,
-        else normalised URL) another lead already applied for is refused (409, duplicate). Requires `expected_status` (and accepts
-        `expected_version`) as read: a stale or not-allowed move is refused (409) with nothing
-        written. Lead decisions are the Scout's own triage (#955); application moves are
-        compare-and-set with an audit row (#957). `start_fill` is accepted only when the Runner's
-        submit gate allows an automatic submit for that application; `request_review` always fills
-        and stops for review. Defer and archive change PAGS records only.
-      operationId: performApplicationAction
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [action, expected_status]
-              properties:
-                action: { type: string, enum: [apply, skip, defer, archive, generate_materials, retry_tailoring, start_fill, request_review, retry_fill, cancel, resume, mark_not_interested, approve_and_proceed, assert_not_submitted] }
-                application_id: { type: string }
-                scout_instance_id: { type: string }
-                record_id: { type: string }
-                expected_status: { type: string }
-                expected_version: { type: integer, minimum: 0 }
-                runner_instance_id: { type: string }
-                note: { type: string }
-                defer_until: { type: string }
-                fill_run_id: { type: string, description: "assert_not_submitted (#1073): the application's current fill run — the attempt the owner checked. Any other run is refused (409)." }
-                statement: { type: string, maxLength: 1000, description: "assert_not_submitted: what the owner checked, in their words — kept verbatim on the audit record." }
-                confirm: { type: string, description: "assert_not_submitted: exactly \"I checked the employer site and nothing was submitted\" (400 otherwise)." }
-                surface: { type: string, enum: [console, mcp], description: "Which owner surface acted; recorded on an assertion. Default console." }
-                answers: { type: array, maxItems: 20, description: "resume: stored on the application's owner decisions first (#1079), delivered to a paused run and given to the next fill. retry_tailoring (#1066): saved to the owner's Profile as reusable custom answers (never into a standard column) and given to this and every later Tailor run as a citable owner_answers source. An empty answer is skipped; an answer over 500 characters is refused with 400.", items: { type: object, properties: { question: { type: string, maxLength: 300 }, answer: { type: string, maxLength: 500 } } } }
-      responses:
-        "200": { description: "`{ item, result }` — the item as it now stands.", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
-        "503": { description: No runner is connected. }
-
-  /v1/instances/{instanceId}/application-queue/{applicationId}/trace:
-    get:
-      summary: One application's correlated trace
-      description: The Scout's triage of the lead, the outbox deliveries, the Tailor run, the Runner run(s) and every lifecycle move on one timeline, with the ids that correlate them. Classes, decisions and handles only. Entries carry ISO times in real time order across sources and a stable `id` (#1107). Without `cursor` or `limit` the whole timeline is returned (with `total`); with either, one page after `cursor`, oldest first, with `hasMore` and `nextCursor`.
-      operationId: getApplicationTrace
-      tags: [Instances]
-      parameters:
-        - { $ref: "#/components/parameters/InstanceId" }
-        - { name: applicationId, in: path, required: true, schema: { type: string } }
-        - { name: cursor, in: query, required: false, schema: { type: string } }
-        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
-      responses:
-        "200": { description: "`{ applicationId, correlation, entries, total }`, plus `hasMore` and `nextCursor` when paged.", content: { application/json: { schema: { type: object, additionalProperties: true } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-
-  # ── Instance storage: files ───────────────────────────────────────────────
 
   /v1/instances/{instanceId}/files:
     get:

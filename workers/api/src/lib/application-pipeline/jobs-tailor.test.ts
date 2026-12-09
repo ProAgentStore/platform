@@ -167,11 +167,6 @@ describe("generate_application_materials", () => {
 		expect(await generateMaterials(env, target, { schedule: "every 5 minutes" })).toMatchObject({ outcome: "started", applicationId: "app-1" });
 	});
 
-	it("without a schedule the legacy event path is unchanged", async () => {
-		expect(await generateMaterials(env, target, event)).toMatchObject({ outcome: "blocked" }); // this stub event is not a real lead: the legacy path recorded it as such
-		expect(count("job_applications")).toBe(1);
-		expect(calls).toEqual([]);
-	});
 });
 
 describe("Tailor sync: lease, documents, outcome", () => {

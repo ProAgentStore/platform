@@ -32,7 +32,7 @@ import { cvProvenance, materializeCvTailorSources } from "../local-artifact/cv-s
 import { LOCAL_ARTIFACT_DOCUMENTS_PATH } from "../local-artifact/document-contract.js";
 import { LOCAL_ARTIFACT_CANCEL_PATH, LOCAL_ARTIFACT_RUN_PATH, LOCAL_ARTIFACT_STATUS_PATH, LOCAL_ARTIFACT_TASK_TYPE, parseLocalArtifactLead, parseLocalArtifactResult, type LocalArtifactLead, type LocalArtifactResultEnvelope, type LocalArtifactTaskEnvelope } from "../local-artifact/contract.js";
 import { effectiveTailorSettings, sourcesOf, TAILOR_SETTINGS_KEY } from "../local-artifact/store.js";
-import { ownerAnswersFor, startTailoring, uploadedSourcesRunnerProblem, LOST_RUNNER_GRACE_MS } from "../local-artifact/tailor.js";
+import { ownerAnswersFor, uploadedSourcesRunnerProblem, LOST_RUNNER_GRACE_MS } from "../local-artifact/tailor.js";
 
 export const TAILOR_AGENT_LABEL = "pags-tailor";
 export const LEASE_SECONDS = 900;
@@ -134,16 +134,12 @@ export async function tailorFromJobsQueue(env: Env, target: { instance_id: strin
 
 /**
  * The `generate_application_materials` action. A cron trigger ticks the Jobs queue. The Scout's `job.lead.apply_requested`
- * event starts a legacy PAGS application (#956) only while this Tailor has no such schedule: once it has one, the owner's
- * triage is a Jobs status and the event starts nothing (activation is per Tailor, so the old flow keeps working until then).
+ * event (a connection delivery) starts nothing any more (#1772): the owner's triage is a Jobs status, and the Tailor takes the
+ * application from the Jobs queue on its next tick.
  */
 export async function generateMaterials(env: Env, target: { instance_id: string; user_id: string }, payload: unknown): Promise<Rec> {
-	const isLeadEvent = rec(payload).eventType === "job.lead.apply_requested";
-	if (!isLeadEvent) return { ...(await tailorFromJobsQueue(env, target)) };
-	const scheduled = await env.DB.prepare("SELECT 1 AS on_ FROM agent_triggers WHERE instance_id = ?1 AND user_id = ?2 AND type = 'cron' AND action = 'generate_application_materials' AND enabled = 1 LIMIT 1").bind(target.instance_id, target.user_id).first();
-	if (scheduled) return { outcome: "moved_to_jobs", summary: "this Tailor takes its work from the Jobs queue; the event started no PAGS application" };
-	const out = await startTailoring(env, target.instance_id, target.user_id, payload, "connection");
-	return { applicationId: out.application.id, status: out.application.status, runId: out.run?.id ?? null, outcome: out.kind };
+	if (rec(payload).eventType === "job.lead.apply_requested") return { outcome: "moved_to_jobs", summary: "tailoring takes its work from the Jobs queue; the event started nothing. Mark the application apply_requested in Jobs." };
+	return { ...(await tailorFromJobsQueue(env, target)) };
 }
 
 async function tick(env: Env, target: { instance_id: string; user_id: string }, now: number): Promise<Tick> {

@@ -16,10 +16,10 @@ import type { ApplicationHandoffResponse, ApplicationReconciliationHandoffRespon
 import type { Context, Hono } from "hono";
 import { HttpError, requireUser } from "../lib/auth.js";
 import { patchInstanceConfig, readInstanceConfigPair } from "../lib/instance-config.js";
-import { cancelApplyRun, resumeApplyRun, startApplicationFill, syncApplyRun } from "../lib/local-apply/apply.js";
+import { cancelApplyRun, resumeApplyRun, syncApplyRun } from "../lib/local-apply/apply.js";
 import { HANDOFF_TTL_MS, ensureFillHandoff, relayFillHandoff } from "../lib/local-apply/fill-handoff.js";
 import { LOCAL_APPLY_RECONCILIATION_HANDOFF_PATH, LOCAL_APPLY_RECONCILIATION_HANDOFF_STATUS_PATH, LOCAL_APPLY_RECONCILIATION_HANDOFF_FRAME_PATH, LOCAL_APPLY_RECONCILIATION_HANDOFF_INPUT_PATH, LOCAL_APPLY_RECONCILIATION_HANDOFF_RESUME_PATH, LOCAL_APPLY_RECONCILIATION_HANDOFF_END_PATH, LOCAL_APPLY_RECONCILIATION_RUN_PATH, LOCAL_APPLY_RECONCILIATION_STATUS_PATH, type LocalApplyReconciliationEnvelope, type LocalApplyReconciliationStatus } from "../lib/local-apply/handoff-contract.js";
-import { RUNNER_DEFAULTS, RUNNER_SETTINGS_KEY, acknowledgeAutoSubmit, effectiveRunnerSettings, mergeRunnerSettings } from "../lib/local-apply/policy.js";
+import { RUNNER_DEFAULTS, RUNNER_SETTINGS_KEY, effectiveRunnerSettings, mergeRunnerSettings } from "../lib/local-apply/policy.js";
 import { applicationAudit, getApplyRun, getHandoffById, getLocalApplyHandoffForRun, markLocalApplyHandoff, listApplyRuns } from "../lib/local-apply/store.js";
 import { createLocalApplyReconciliationHandoff, getLocalApplyReconciliation, getLocalApplyReconciliationHandoff, getLocalApplyReconciliationHandoffById, markLocalApplyReconciliationHandoff, proveNoSubmissionFromRunLog, recordLocalApplyReconciliationProof, requestLocalApplyReconciliation } from "../lib/local-apply/reconciliation-store.js";
 import { SUPERVISOR_SCHEMA_VERSION, isSupervisorDirective, issueSupervisorDirective, listSupervisorCheckpoints } from "../lib/local-apply/supervision.js";
@@ -117,13 +117,11 @@ export function registerApplicationRunnerRoutes(router: Hono<{ Bindings: Env }>)
 		if (patch.toolAccess === "full" && fullAcknowledgement !== TOOL_ACCESS_DISCLOSURE.revision) return c.json({ error: `Explicit full access requires acknowledgeFullBrowserTools: ${TOOL_ACCESS_DISCLOSURE.revision}`, acknowledgementRequired: true, toolAccessDisclosure: TOOL_ACCESS_DISCLOSURE }, 400);
 		if ("toolAccessAcceptance" in patch) return c.json({ error: "toolAccessAcceptance is server-owned; use acknowledgeFullBrowserTools to accept the current disclosure" }, 400);
 		// #1771: standing auto-submit is the Jobs app's rule (Profile -> Auto-submit applications), checked by its submit claim. Nothing
-		// here can switch it on; the fields that remain are the legacy PAGS pipeline's until it is retired (#1772).
+		// here can switch it on, and a policy sent here is never stored or read (#1772).
 		if (acknowledgeRealSubmissions !== undefined || (patch.autoSubmit && typeof patch.autoSubmit === "object" && (patch.autoSubmit as Record<string, unknown>).enabled === true)) return c.json({ error: "Auto-submit cannot be enabled on the Runner any more: it is the Jobs app's owner-only rule (Profile -> Auto-submit applications), claimed there once per submission." }, 400);
 		const merged = mergeRunnerSettings(current, body === null ? null : patch);
 		if ("error" in merged) return c.json({ error: merged.error }, 400);
-		const acknowledged = acknowledgeAutoSubmit(current, merged.settings, false, new Date().toISOString());
-		if ("error" in acknowledged) return c.json({ error: acknowledged.error, acknowledgementRequired: true }, 400);
-		const full = acknowledgeFullBrowserTools(current, acknowledged.settings, fullAcknowledgement, { uid, instanceId }, new Date().toISOString());
+		const full = acknowledgeFullBrowserTools(current, merged.settings, fullAcknowledgement, { uid, instanceId }, new Date().toISOString());
 		if ("error" in full) return c.json({ error: full.error, acknowledgementRequired: true, toolAccessDisclosure: TOOL_ACCESS_DISCLOSURE }, 400);
 		await patchInstanceConfig(c.env, instanceId, uid, RUNNER_SETTINGS_KEY, full.settings);
 		if (patch.toolAccess !== undefined || fullAcknowledgement !== undefined) await logEvent(c.env, { source: "apply", event: "apply.tool_access.changed", userId: uid, instanceId, context: { toolAccess: full.settings.toolAccess, acceptance: full.settings.toolAccessAcceptance, previousToolAccess: current.toolAccess } });
@@ -135,15 +133,6 @@ export function registerApplicationRunnerRoutes(router: Hono<{ Bindings: Env }>)
 		const limit = Math.min(Math.max(Number(c.req.query("limit")) || 50, 1), 200);
 		const runs = await listApplyRuns(c.env, instanceId, uid, limit);
 		return c.json({ runs, limit, ...(runs.length === limit ? { note: `Showing the newest ${limit}; pass ?limit= (max 200) to see more.` } : {}) });
-	});
-
-	/** Start filling from a materials_ready event — `{ event }`, or the event itself as the body. */
-	router.post("/:instanceId/application-runs", async (c) => {
-		const { uid, instanceId } = await owned(c);
-		const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-		const event = body && typeof body.event === "object" ? body.event : body;
-		const out = await startApplicationFill(c.env, instanceId, uid, event, "owner");
-		return c.json({ outcome: out.kind, application: out.application, run: out.run }, out.kind === "existing" ? 200 : 201);
 	});
 
 	/** The run (pulled from the runner first), its application and the application's lifecycle audit. */

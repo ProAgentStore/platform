@@ -9,7 +9,7 @@ vi.mock("../../routes/instances-runtime.js", () => ({
 	callRuntime: runtimeCall,
 	runtimeJson: (res: Response) => res.json(),
 }));
-const { ownerFillEvent, retryFill, startApplicationFill, syncActiveApplyRuns } = await import("./apply.js");
+const { retryFill, startApplicationFill, syncActiveApplyRuns } = await import("./apply.js");
 
 let d1: RealSchemaD1;
 const readyEvent = { eventId: "ready-event", applicationId: "application", tailorInstanceId: "tailor" };
@@ -81,7 +81,7 @@ describe("application admission retry receipts (#1520)", () => {
 		await syncActiveApplyRuns(env());
 		expect(runtimeCall).not.toHaveBeenCalled();
 		expect((await application()).status).toBe("materials_ready");
-		const reviewed = await startApplicationFill(env(), "apply", "owner", ownerFillEvent(refused), "owner", { review: true });
+		const reviewed = await startApplicationFill(env(), "apply", "owner", { eventId: `${(refused.readyEvent as { eventId: string }).eventId}:retry:${refused.stateVersion}`, applicationId: refused.id, tailorInstanceId: refused.instanceId }, "owner", { review: true });
 		expect(reviewed.kind).toBe("started");
 		expect(reviewed.run?.id).not.toBe(firstId);
 		expect(reviewed.run?.policy.mode).toBe("fill_and_review");

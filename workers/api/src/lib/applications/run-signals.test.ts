@@ -15,7 +15,6 @@ import { mergeTailorSettings, TAILOR_DEFAULTS } from "../local-artifact/store.js
 import { mergeRunnerSettings, RUNNER_DEFAULTS } from "../local-apply/policy.js";
 import { syncApplyRun } from "../local-apply/apply.js";
 import { applyRunSignals, runnerStage, stallMinutesFor, tailorRunSignals } from "./run-signals.js";
-import { normaliseTraceEntries, pageTraceEntries } from "./trace-page.js";
 import type { Env } from "../../types.js";
 
 const NOW = Date.parse("2026-10-16T10:00:00Z");
@@ -211,39 +210,5 @@ describe("stallMinutes is a setting, refused out of bounds (#1107)", () => {
 		expect(mergeRunnerSettings(RUNNER_DEFAULTS, { stallMinutes: 0 })).toHaveProperty("error");
 		expect(mergeTailorSettings(TAILOR_DEFAULTS, { stallMinutes: 5 })).toMatchObject({ settings: { stallMinutes: 5 } });
 		expect(mergeTailorSettings(TAILOR_DEFAULTS, { stallMinutes: 61 })).toHaveProperty("error");
-	});
-});
-
-describe("application_trace: real time order across sources, and paging (#1107)", () => {
-	const entry = (source: "lead" | "delivery" | "tailor" | "runner" | "lifecycle", at: string, type: string, runId: string | null = null) => ({ source, at, type, instanceId: null, runId, detail: {} });
-
-	it("a SQLite-text time and an ISO time are ordered by instant, not as strings, and come back ISO", () => {
-		const out = normaliseTraceEntries([
-			entry("runner", "2026-10-16T01:00:05.000Z", "browser.navigated", "r1"),
-			entry("delivery", "2026-10-16 01:00:09", "materials.ready"), // later — but sorts FIRST as a string (" " < "T")
-			entry("tailor", "2026-10-16T00:59:00.000Z", "engine.started", "t1"),
-		]);
-		expect(out.map((e) => [e.type, e.at])).toEqual([
-			["engine.started", "2026-10-16T00:59:00.000Z"],
-			["browser.navigated", "2026-10-16T01:00:05.000Z"],
-			["materials.ready", "2026-10-16T01:00:09.000Z"],
-		]);
-	});
-
-	it("pages oldest first by cursor without gaps or repeats, even across identical events, and refuses a forged cursor", () => {
-		const all = normaliseTraceEntries(Array.from({ length: 7 }, (_, i) => entry("runner", `2026-10-16T01:00:0${i < 4 ? 0 : i}.000Z`, "field.filled", "r1")));
-		const seen: string[] = [];
-		let cursor: string | undefined;
-		for (let guard = 0; guard < 10; guard++) {
-			const page = pageTraceEntries(all, cursor, 3);
-			if ("error" in page) throw new Error(page.error);
-			seen.push(...page.entries.map((e) => e.id));
-			expect(page.total).toBe(7);
-			if (!page.nextCursor) break;
-			cursor = page.nextCursor;
-		}
-		expect(seen).toEqual(all.map((e) => e.id));
-		expect(new Set(seen).size).toBe(7);
-		expect(pageTraceEntries(all, "forged", 3)).toHaveProperty("error");
 	});
 });

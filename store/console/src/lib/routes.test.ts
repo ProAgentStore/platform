@@ -22,11 +22,7 @@ describe("the table is the app's, not a copy of it", () => {
 });
 
 describe("checkConsoleLink", () => {
-	it("routes an application to its dedicated page while preserving the queue and rejecting extra segments", () => {
-		for (const url of [
-			"/console/instances/i1/applications/app_1",
-			"/console/instances/i1/applications/app%2F1?handoff=handoff_1",
-		]) expect(checkConsoleLink(url)).toEqual({ ok: true, route: "instances/:id/applications/:applicationId" });
+	it("an application has no page of its own any more (#1772): it is the Jobs app's, and the tab is the instance's", () => {
 		expect(checkConsoleLink("/console/instances/i1/applications")).toEqual({ ok: true, route: "instances/:id/*" });
 		expect(checkConsoleLink("/console/instances/i1/applications/app_1/extra").ok).toBe(false);
 	});

@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type GateInput, RUNNER_DEFAULTS, acknowledgeAutoSubmit, evaluateSubmitGate, mergeRunnerSettings } from "./policy";
+import { type GateInput, RUNNER_DEFAULTS, evaluateSubmitGate, mergeRunnerSettings } from "./policy";
 import { LOCAL_APPLY_CONTRACT_MIN_CLI } from "./contract.js";
 import { runnerContractProblem } from "./apply.js";
 import { cliAtLeast } from "../runner-upgrade.js";
@@ -18,16 +18,22 @@ describe("mergeRunnerSettings", () => {
 		[{ workspace: "~/../etc" }, /under the home folder/],
 		[{ sources: { profile: "applications/x.md" } }, /outside applications/],
 		[{ allowDomains: ["*.example.com"] }, /not a hostname/],
-		[{ autoSubmit: { enabled: "yes" } }, /true or false/],
-		[{ autoSubmit: { dailyCap: 500 } }, /dailyCap/],
 		[{ maxActions: 0 }, /maxActions/],
 	])("refuses %j", (patch, msg) => {
 		const r = mergeRunnerSettings(RUNNER_DEFAULTS, patch);
 		expect("error" in r && r.error).toMatch(msg);
 	});
 	it("patches only what is sent", () => {
-		const r = mergeRunnerSettings(RUNNER_DEFAULTS, { engine: "codex", autoSubmit: { roles: ["Engineer "] } });
-		expect("settings" in r && r.settings).toMatchObject({ engine: "codex", authMode: "machine", autoSubmit: { enabled: false, roles: ["engineer"] } });
+		const r = mergeRunnerSettings(RUNNER_DEFAULTS, { engine: "codex" });
+		expect("settings" in r && r.settings).toMatchObject({ engine: "codex", authMode: "machine", autoSubmit: { enabled: false, roles: [] } });
+	});
+	// #1772: auto-submit is the Jobs app's owner-only rule. Nothing sent here, and nothing stored, can switch it on or set its rules.
+	it("ignores any auto-submit input and resets a stored policy to the defaults", () => {
+		const r = mergeRunnerSettings(RUNNER_DEFAULTS, { autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 5 } });
+		expect("settings" in r && r.settings.autoSubmit).toEqual(RUNNER_DEFAULTS.autoSubmit);
+		const stored = { ...RUNNER_DEFAULTS, autoSubmit: { ...RUNNER_DEFAULTS.autoSubmit, enabled: true, roles: ["engineer"], dailyCap: 2, acknowledgedAt: "2026-10-13T01:00:00.000Z" } };
+		const merged = mergeRunnerSettings(stored, { engine: "codex" });
+		expect("settings" in merged && merged.settings.autoSubmit).toEqual(RUNNER_DEFAULTS.autoSubmit);
 	});
 });
 
@@ -39,8 +45,12 @@ const PASSING: GateInput = {
 };
 
 describe("evaluateSubmitGate", () => {
-	it("allows only when every check passes", () => {
-		expect(evaluateSubmitGate(PASSING)).toMatchObject({ allowed: true });
+	// #1772: the standing policy is retired here. Every other check can pass and the gate still refuses, naming only the standing policy.
+	it("never allows a submission on a standing policy, however it was stored", () => {
+		const g = evaluateSubmitGate(PASSING);
+		expect(g.allowed).toBe(false);
+		expect(g.checks.filter((c) => !c.ok).map((c) => c.check)).toEqual(["auto_submit_enabled"]);
+		expect(g.checks.find((c) => c.check === "auto_submit_enabled")?.why).toMatch(/Jobs app/);
 	});
 	it("refuses the defaults — submission is off unless the owner turns it on", () => {
 		const g = evaluateSubmitGate({ ...PASSING, settings: RUNNER_DEFAULTS });
@@ -61,7 +71,7 @@ describe("evaluateSubmitGate", () => {
 		const input = typeof change === "function" ? change(PASSING) : { ...PASSING, ...change };
 		const g = evaluateSubmitGate(input);
 		expect(g.allowed).toBe(false);
-		expect(g.checks.filter((c) => !c.ok).map((c) => c.check)).toEqual([check]);
+		expect(g.checks.filter((c) => !c.ok).map((c) => c.check).sort()).toEqual([check, "auto_submit_enabled"].sort());
 	});
 });
 
@@ -118,35 +128,5 @@ describe("runnerContractProblem (#977)", () => {
 		// bumping the CLI is what ships a runner change, and why not bumping it shipped nothing.
 		const pkg = JSON.parse(readFileSync(join(ROOT, "packages/cli/package.json"), "utf8")) as { scripts?: Record<string, string> };
 		expect(pkg.scripts?.build, "the CLI must rebuild and bundle the runner, or its version says nothing about the runner's behaviour").toMatch(/--filter @proagentstore\/browser-runner build[\s\S]*copy-browser-runner/);
-	});
-});
-
-describe("explicit acknowledgement for standing auto-submit (#1039)", () => {
-	const ready = { ...RUNNER_DEFAULTS, allowDomains: ["example.com"], autoSubmit: { ...RUNNER_DEFAULTS.autoSubmit, roles: ["engineer"], dailyCap: 1 } };
-	const on = { ...ready, autoSubmit: { ...ready.autoSubmit, enabled: true } };
-	const at = "2026-10-13T01:00:00.000Z";
-
-	it("switching it ON needs the acknowledgement, and stamps it", () => {
-		expect(acknowledgeAutoSubmit(ready, on, false, at)).toEqual({ error: expect.stringMatching(/acknowledgeRealSubmissions: true.*cannot be undone/) });
-		expect(acknowledgeAutoSubmit(ready, on, true, at)).toMatchObject({ settings: { autoSubmit: { enabled: true, acknowledgedAt: at } } });
-	});
-
-	it("staying on keeps the original stamp; switching off needs nothing and clears it", () => {
-		const acknowledged = { ...on, autoSubmit: { ...on.autoSubmit, acknowledgedAt: at } };
-		expect(acknowledgeAutoSubmit(acknowledged, { ...acknowledged, autoSubmit: { ...acknowledged.autoSubmit, dailyCap: 3 } }, false, "later")).toMatchObject({ settings: { autoSubmit: { dailyCap: 3, acknowledgedAt: at } } });
-		expect(acknowledgeAutoSubmit(acknowledged, ready, false, "later")).toMatchObject({ settings: { autoSubmit: { enabled: false, acknowledgedAt: null } } });
-	});
-
-	it("the gate refuses a policy enabled WITHOUT an acknowledgement — fail closed, nothing rewritten", () => {
-		const legacy = { ...PASSING, settings: { ...PASSING.settings, autoSubmit: { ...PASSING.settings.autoSubmit, acknowledgedAt: null } } };
-		expect(evaluateSubmitGate(PASSING).allowed).toBe(true);
-		const out = evaluateSubmitGate(legacy);
-		expect(out.allowed).toBe(false);
-		expect(out.checks.find((c) => c.check === "auto_submit_enabled")).toMatchObject({ ok: false, why: expect.stringMatching(/without the owner's acknowledgement/) });
-	});
-
-	it("a disabled policy merged from storage carries no acknowledgement", () => {
-		const r = mergeRunnerSettings(RUNNER_DEFAULTS, { autoSubmit: { enabled: false, acknowledgedAt: at } });
-		expect("settings" in r && r.settings.autoSubmit.acknowledgedAt).toBeNull();
 	});
 });

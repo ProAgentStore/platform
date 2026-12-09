@@ -46,15 +46,14 @@ export function registerOriginalFinderRoutes(router: Hono<{ Bindings: Env }>): v
 		const { uid, instanceId } = await owned(c);
 		const effective = effectiveFinderSettings(await stored(c, instanceId, uid));
 		const settings = "error" in effective ? FINDER_DEFAULTS : effective.settings;
-		const [counts, recent, used, scope] = await Promise.all([
+		const [counts, recent, used] = await Promise.all([
 			c.env.DB.prepare("SELECT state, COUNT(*) AS n FROM original_finder_leads WHERE instance_id = ?1 AND user_id = ?2 GROUP BY state").bind(instanceId, uid).all<{ state: string; n: number }>(),
 			c.env.DB.prepare("SELECT lead_id, source_instance_id, state, attempts, next_attempt_at, run_id, detail, original_url, updated_at FROM original_finder_leads WHERE instance_id = ?1 AND user_id = ?2 ORDER BY updated_at DESC LIMIT 50").bind(instanceId, uid).all(),
 			runsStartedToday(c.env, instanceId, uid),
-			finderScope(c.env, uid, settings),
 		]);
 		return c.json({
 			settings,
-			scope,
+			scope: finderScope(settings),
 			budget: { dailyCap: settings.dailyCap, usedToday: used, remaining: Math.max(0, settings.dailyCap - used) },
 			counts: Object.fromEntries((counts.results ?? []).map((r) => [r.state, r.n])),
 			leads: recent.results ?? [],

@@ -24,7 +24,7 @@ const settings: ApplicationRunnerSettingsView["settings"] = {
 	escalationLevel: "conservative", toolAccess: "guarded", toolAccessAcceptance: null, sources: { profile: "saved-profile.txt" }, allowDomains: ["saved.test"],
 	autoSubmit: { roles: ["saved role"], locations: [], exclude: [] },
 };
-const draft = { profile: "unsaved-profile.txt", answers: "unsaved-answers.txt", signInEmail: "draft@example.test", allowDomains: "unsaved.test", roles: "unsaved role", locations: "Melbourne", exclude: "contract", minSalary: "150000", dailyCap: "3" };
+const draft = { profile: "unsaved-profile.txt", answers: "unsaved-answers.txt", signInEmail: "draft@example.test", allowDomains: "unsaved.test" };
 
 function control(node: unknown, target: unknown = ApplicationEscalationSettings): ReactElement<{ onChange: (patch: { escalationLevel: "balanced" }) => void }> | undefined {
 	if (!node || typeof node !== "object") return undefined;

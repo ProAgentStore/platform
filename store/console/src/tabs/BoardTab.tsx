@@ -12,7 +12,8 @@ import Button from "../components/Button";
 import Card from "../components/Card";
 import BoardIssueFace, { type BoardIssueFields } from "../components/BoardIssueFace";
 import { CardActionLog } from "../components/ActionLog";
-import ApplicationRunFace, { APPLICATION_CONFIRM, ApplicationRunControls, type ApplicationRunFields } from "../components/ApplicationRunFace";
+import { JOBS_BOARD_URL } from "./ApplicationsTab";
+import ApplicationRunFace, { ApplicationRunControls, type ApplicationRunFields } from "../components/ApplicationRunFace";
 import ScanRunFace, { type ScanRunFields } from "../components/ScanRunFace";
 import { BoardLanesView, IssueControls, IssuesViewButton } from "../components/BoardLanes";
 import { ExecutionLanesView, LanesViewButton } from "../components/ExecutionLanes";
@@ -76,8 +77,6 @@ export default function BoardTab({ instanceId, apply }: { instanceId: string; ap
 	const [error, setError] = useState<string | null>(null);
 	const [retrying, setRetrying] = useState<Set<string>>(new Set());
 	const [view, setView] = useState<BoardView>("lanes"); // the four lanes are the default board (#1698)
-	/** The application action in flight, so its button can say so and cannot be double-sent. */
-	const [busy, setBusy] = useState<string | null>(null);
 	const [editingCols, setEditingCols] = useState(false);
 	// Only adopt the server's saved view on first load — otherwise every 2.5s poll
 	// would yank the user back out of a view they just toggled.
@@ -213,31 +212,11 @@ export default function BoardTab({ instanceId, apply }: { instanceId: string; ap
 	};
 
 	/**
-	 * #978 — an application control from the board card.
-	 *
-	 * It posts to the SAME owner-scoped action route the Applications surface and the typed MCP
-	 * tools use (`/application-queue/actions`), with the compare-and-set the card was rendered
-	 * with. So the board gains no power the other surfaces lack, a stale card is refused rather
-	 * than applied, and there is one audit row per decision however it was made.
+	 * #978, #1772 — an application control from the board card. The application is the Jobs app's now (#1768), so a card for
+	 * an old PAGS application sends the owner to the Jobs board instead of posting a decision here.
 	 */
-	const handleApplicationAction = async (item: BoardItem, action: string) => {
-		const app = item.application;
-		if (!app) return;
-		// The post-fill variant when there is one (#981): the same action, a different thing to confirm.
-		const confirmText = (app.applicationStatus !== "materials_ready" ? APPLICATION_CONFIRM[`${action}:post_fill`] : undefined) ?? APPLICATION_CONFIRM[action];
-		if (confirmText && !confirm(confirmText)) return;
-		setBusy(action);
-		try {
-			await api(`/v1/instances/${instanceId}/application-queue/actions`, {
-				method: "POST",
-				body: JSON.stringify({ action, application_id: app.applicationId, expected_status: app.applicationStatus, expected_version: app.stateVersion }),
-			});
-			loadBoard();
-		} catch (e) {
-			alert(e instanceof Error ? e.message : String(e));
-		} finally {
-			setBusy(null);
-		}
+	const handleApplicationAction = () => {
+		window.open(JOBS_BOARD_URL, "_blank", "noopener,noreferrer");
 	};
 
 	// Re-run a job (apply agents): kick off a fresh application for the same URL.
@@ -313,8 +292,8 @@ export default function BoardTab({ instanceId, apply }: { instanceId: string; ap
 		onMove: (status: string) => setStatus(item, status),
 		onRetry: apply && item.url && ["failed", "blocked"].includes(item.status) ? () => handleRetry(item) : undefined,
 		onApprove: item.status === "needs_approval" ? () => handleApprove(item) : undefined,
-		onApplicationAction: item.application ? (action: string) => handleApplicationAction(item, action) : undefined,
-		applicationBusy: busy,
+		onApplicationAction: item.application ? handleApplicationAction : undefined,
+		applicationBusy: null,
 		retrying: retrying.has(item.jobKey),
 		onDelete: () => handleDeleteItem(item),
 		onPromote: item.ticketId ? undefined : () => handlePromote(item),

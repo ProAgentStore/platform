@@ -107,7 +107,8 @@ export function cardHref(instanceId: string, card: Pick<ExecutionCard, "kind" | 
 		case "coding-session":
 			return card.native.sessionId ? `/instances/${id}/coding/${encodeURIComponent(card.native.sessionId)}` : null;
 		case "application-attempt":
-			return card.native.applicationId ? `/instances/${id}/applications/${encodeURIComponent(card.native.applicationId)}` : null;
+			// The application itself is the Jobs app's (#1772); the card opens the instance's Applications tab, which links there.
+			return card.native.applicationId ? `/instances/${id}/applications` : null;
 		case "scan":
 			return card.native.runId ? `/instances/${id}/research/${encodeURIComponent(card.native.runId)}` : null;
 		case "task":

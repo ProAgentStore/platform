@@ -1,31 +1,19 @@
 import { cloudDocumentsRunnerProblem } from "../lib/local-artifact/cloud-documents.js";
 /**
- * Application Tailor (#956) — settings and the application records it produces.
+ * Application Tailor (#956) — its settings and its uploaded sources. The application records it used to
+ * produce are the Jobs app's now (#1772): the Tailor takes its work from the Jobs queue on a schedule
+ * (`application-pipeline/jobs-tailor.ts`), so no route here starts tailoring or reads an application.
  *
- * Tailoring normally starts from a connection: the Scout's `job.lead.apply_requested` (#955)
- * routed to this instance with the `generate_application_materials` action. `POST …/applications`
- * is the same start path for an owner (or a test) holding the event; replaying either returns the
- * existing application. Reading an application pulls its run from the runner first (#944's PULL —
- * the runner cannot reach the API).
- *
- * Owner-scoped throughout; every store call is `user_id`-scoped as well. Responses carry artifact
- * HANDLES (owner-visible path + sha256), never résumé or profile content.
+ * Owner-scoped throughout; every store call is `user_id`-scoped as well.
  */
 import type { Context, Hono } from "hono";
 import { HttpError, requireUser } from "../lib/auth.js";
 import { readInstanceConfigPair, patchInstanceConfig } from "../lib/instance-config.js";
-import { noTailorExplanation, resolveTailorHolding } from "../lib/applications/tailor-for.js";
-import { cancelTailoring, startTailoring, syncTailorRun } from "../lib/local-artifact/tailor.js";
 import { LOCAL_ARTIFACT_CAPS } from "../lib/local-artifact/contract.js";
 import {
-	APPLICATION_STATUSES,
-	type ApplicationStatus,
 	TAILOR_DEFAULTS,
 	TAILOR_SETTINGS_KEY,
 	effectiveTailorSettings,
-	getApplication,
-	getTailorRun,
-	listApplications,
 	mergeTailorSettings,
 } from "../lib/local-artifact/store.js";
 import {
@@ -193,55 +181,5 @@ export function registerApplicationTailorRoutes(router: Hono<{ Bindings: Env }>)
 		if (!isUploadedTailorSourceRole(role)) throw new HttpError(400, "role must be resume or profile");
 		const cleared = await clearUploadedTailorSource(c.env, instanceId, uid, role);
 		return c.json({ cleared });
-	});
-
-	router.get("/:instanceId/applications", async (c) => {
-		const { uid, instanceId } = await owned(c);
-		const status = c.req.query("status");
-		if (status && !APPLICATION_STATUSES.includes(status as ApplicationStatus)) return c.json({ error: `status must be one of ${APPLICATION_STATUSES.join(", ")}` }, 400);
-		const limit = Math.min(Math.max(Number(c.req.query("limit")) || 50, 1), 200);
-		const applications = await listApplications(c.env, instanceId, uid, { status: status as ApplicationStatus | undefined, limit });
-		return c.json({ applications, limit, ...(applications.length === limit ? { note: `Showing the newest ${limit}; pass ?limit= (max 200) or ?status= to see others.` } : {}) });
-	});
-
-	/** Start tailoring from an approved lead event — `{ event }`, or the event itself as the body. */
-	router.post("/:instanceId/applications", async (c) => {
-		const { uid, instanceId } = await owned(c);
-		const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-		const event = body && typeof body.event === "object" ? body.event : body;
-		const out = await startTailoring(c.env, instanceId, uid, event, "owner");
-		return c.json({ outcome: out.kind, application: out.application, run: out.run }, out.kind === "existing" ? 200 : 201);
-	});
-
-	router.get("/:instanceId/applications/:applicationId", async (c) => {
-		const { uid, instanceId } = await owned(c);
-		const applicationId = c.req.param("applicationId");
-		let tailorId = instanceId;
-		let application = await getApplication(c.env, instanceId, uid, applicationId);
-		if (!application) {
-			// #1548: the tool says any instance of the pipeline, so a connected Runner or Scout is resolved to ITS Tailor through the
-			// owner's own connections (`resolveTailorHolding`) — and a pipeline with no Tailor says so instead of "not found".
-			const holding = await resolveTailorHolding(c.env, uid, instanceId, applicationId);
-			if (!holding) throw new HttpError(404, (await noTailorExplanation(c.env, uid, instanceId)) ?? "Application not found");
-			tailorId = holding.tailorInstanceId;
-			application = holding.application;
-		}
-		let run = application.tailoringRunId ? await getTailorRun(c.env, tailorId, uid, application.tailoringRunId) : null;
-		if (run?.status === "running") {
-			run = await syncTailorRun(c.env, uid, run);
-			application = (await getApplication(c.env, tailorId, uid, application.id)) ?? application;
-		}
-		return c.json({ application, run, ...(tailorId !== instanceId ? { resolvedTailorInstanceId: tailorId } : {}) });
-	});
-
-	/** Stop tailoring. Touches PAGS records and the local CLI only — nothing external. */
-	router.post("/:instanceId/applications/:applicationId/cancel", async (c) => {
-		const { uid, instanceId } = await owned(c);
-		const application = await getApplication(c.env, instanceId, uid, c.req.param("applicationId"));
-		if (!application) throw new HttpError(404, "Application not found");
-		const run = application.tailoringRunId ? await getTailorRun(c.env, instanceId, uid, application.tailoringRunId) : null;
-		if (!run) throw new HttpError(409, `Nothing to cancel: the application is ${application.status}`);
-		const cancelled = await cancelTailoring(c.env, uid, run);
-		return c.json({ application: await getApplication(c.env, instanceId, uid, application.id), run: cancelled });
 	});
 }

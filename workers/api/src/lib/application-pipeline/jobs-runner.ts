@@ -471,15 +471,13 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 }
 
 /**
- * The `start_application_fill` action. A cron trigger ticks the Jobs queue. A tailor's `materials_ready` event starts a
- * legacy PAGS fill only while this Runner has no such schedule: once it has one, filling is a Jobs status and the event
- * starts nothing (activation is per Runner, so the old flow keeps working until then).
+ * The `start_application_fill` action. A cron trigger ticks the Jobs queue. A tailor's `materials_ready` event (a connection
+ * delivery) starts nothing any more (#1772): filling is a Jobs status, and the Runner takes the application from the Jobs
+ * queue on its next tick.
  */
-export async function startFillTrigger(env: Env, target: { instance_id: string; user_id: string }, payload: unknown, legacy: () => Promise<Rec>): Promise<Rec> {
-	if (rec(payload).eventType !== MATERIALS_READY_EVENT) return { ...(await fillFromJobsQueue(env, target)) };
-	const scheduled = await env.DB.prepare("SELECT 1 AS on_ FROM agent_triggers WHERE instance_id = ?1 AND user_id = ?2 AND type = 'cron' AND action = 'start_application_fill' AND enabled = 1 LIMIT 1").bind(target.instance_id, target.user_id).first();
-	if (scheduled) return { outcome: "moved_to_jobs", summary: "this Runner takes its work from the Jobs queue; the event started no PAGS fill" };
-	return legacy();
+export async function startFillTrigger(env: Env, target: { instance_id: string; user_id: string }, payload: unknown): Promise<Rec> {
+	if (rec(payload).eventType === MATERIALS_READY_EVENT) return { outcome: "moved_to_jobs", summary: "filling takes its work from the Jobs queue; the event started nothing." };
+	return { ...(await fillFromJobsQueue(env, target)) };
 }
 
 // ---- the per-minute sync -------------------------------------------------------------------------------------

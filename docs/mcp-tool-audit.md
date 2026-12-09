@@ -80,7 +80,7 @@ that window).
   - `"X" is not one of this agent's tools` (`workers/api/src/lib/tool-refusal.ts:42`), a 403
     reached through `call_instance_tool`: the caller guessed a tool the instance does not declare.
   - Handoff input/frame 409 and 503 behind `answer_instance_input`.
-  - `This agent is not part of an application pipeline` (`lib/applications/control.ts:166`), a 409
+  - `This agent is not part of an application pipeline` (the retired application control service, removed at #1772), a 409
     from the application decision tools called on a non-pipeline instance.
   - `This agent's machine is not connected` (`lib/actions-runner-provision.ts:137`), a 409.
   - "lead is now unverified" (409): the text is in the log, but it is **not** in `workers/api/src`
@@ -586,7 +586,7 @@ proxies on the most-used groups. "Batch 1" means fixed by #1241's commits.
 | 17 | `insert_record` | 7 words; template vs instance | as above | batch 1 |
 | 18 | `agent_activity` | 12 words; three activity tools | name the siblings | batch 1 |
 | 19 | `answer_instance_input` | handoff 409/503 in the error log (§3.3) | refusals should say whether to retry or re-read the handoff | follow-up |
-| 20 | application decision tools (`triage_application`, `approve_application`, …) | 409 "not part of an application pipeline" (`control.ts:166`) | descriptions should say they need a Scout/Tailor/Runner instance; `describe_instance` first | follow-up |
+| 20 | application decision tools (`triage_application`, `approve_application`, …) | 409 "not part of an application pipeline" (retired control service) | superseded at #1772: the decision tools are pointers to the Jobs app and take any instance |
 
 The other short-description tools (§5, "description under 20 words") get the same template in the
 consolidation follow-up.

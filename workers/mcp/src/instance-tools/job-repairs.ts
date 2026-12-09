@@ -5,9 +5,9 @@ import { audit, requireConfirmation, requirePermission } from "../safety.js";
 import type { InstanceToolsCtx } from "./shared.js";
 
 /**
- * The one-off repairs of #1606 (`repair_job_leads`, on a Scout) and #1609 (`rekey_job_applications`, on a Tailor).
- * Both are a dry run by default, which calls the route with `dry_run: true` and returns its counts, writing nothing.
- * A real run (`dry_run: false`) archives leads or rewrites keys, so it needs the destructive scope and `confirm` set to the tool name. Same input and result as the routes.
+ * The one-off repair of #1606 (`repair_job_leads`, on a Scout). `rekey_job_applications` (#1609) is retired with the PAGS applications (#1772).
+ * It is a dry run by default, which calls the route with `dry_run: true` and returns its counts, writing nothing.
+ * A real run (`dry_run: false`) archives leads, so it needs the destructive scope and `confirm` set to the tool name. Same input and result as the route.
  */
 export function registerJobRepairs(server: McpServer, ctx: Pick<InstanceToolsCtx, "env" | "tokenFor" | "safetyFor">, pinnedInstanceId?: string): void {
 	const { env, tokenFor, safetyFor } = ctx;
@@ -47,11 +47,5 @@ export function registerJobRepairs(server: McpServer, ctx: Pick<InstanceToolsCtx
 		"One-off, idempotent repair (#1606) of a Job Search Scout's stored leads to the current job identity: re-keys them (https, tracking parameters stripped, SEEK/Indeed/PageUp ids), links duplicates and reposts to the first lead and archives them, archives search-result pages, fills the employer of careers-site leads. Dry run by default: returns { repair: { dryRun, scanned, rekeyed, duplicatesLinked, repostsLinked, searchPagesArchived, companiesFilled, protectedKept, truncated } } and changes nothing. A real run needs dry_run=false and confirm=\"repair_job_leads\". A lead applied for is never archived. Run rekey_job_applications on the downstream Tailor first. scope=\"infrastructure_failures\" (#1611) instead reopens leads closed unverifiable where EVERY attempt failed only on the engine's usage limit or the runner's overload (no browser run read the page) back to awaiting with no attempts counted; returns { repair: { dryRun, scanned, reopened, engineQuota, runnerOverloaded, notInfrastructure, leadMovedOn, truncated } }.",
 		{ ...shape, ...scopeShape },
 		handler("repair_job_leads", "gmail-scout/repair-leads"),
-	);
-	server.tool(
-		"rekey_job_applications",
-		"One-off, idempotent re-key (#1609) of an Application Tailor's applications to the current job identity (seek:<id>, indeed:<jk>, pageup:<host>:<id>, else the canonical URL), so a re-alerted job cannot start a second application. Dry run by default: returns { rekey: { dryRun, scanned, rekeyed, unidentifiable, collisions } } and changes nothing. Two applications for one job are reported under collisions and left as they are: nothing is merged or deleted. A real run needs dry_run=false and confirm=\"rekey_job_applications\". Run once per Tailor instance.",
-		shape,
-		handler("rekey_job_applications", "job-applications/rekey"),
 	);
 }
