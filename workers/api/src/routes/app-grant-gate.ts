@@ -120,7 +120,7 @@ async function createTask(c: Ctx, grant: AppGrantRow): Promise<Response> {
 	// #1751's own path: the sandbox, the one-run-at-a-time claim, runner_offline and runner_outdated live there, so the grant adds no second way to the runner.
 	let started: Record<string, unknown>;
 	try {
-		started = await startWebExtract(c.env, grant.instance_id, grant.user_id, body.input);
+		started = await startWebExtract(c.env, grant.instance_id, grant.user_id, body.input, {app:grant.app,grantId:grant.id,requestId:c.req.header("X-FAS-Request-Id"),attemptId:c.req.header("X-FAS-Attempt-Id")});
 	} catch (err) {
 		await refundAppGrantRun(c.env, grant);
 		throw err;

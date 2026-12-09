@@ -146,3 +146,32 @@ and 1000 per sink.
 - **Review.** The rule to ask at any new `audit()` call: *which record holds the content, and what
   is its id?* If the answer is "nothing does", that is A4, and the answer is not to paste the
   payload in.
+
+## Narrow extension: web.extract diagnostic artifacts (#1773, 2026-12-09)
+
+A concrete reconstruction gap now exists: a historical lookup's arrangement, format rules,
+result schema and page evidence exist only in Workflow parameters/checkpoints, with no supported
+owner read joining the task to the inputs. Current source cannot reconstruct an old request after
+charts or prompts change. The task timeline's visits and final status cannot diagnose a malformed
+schema reply or a wasted search. This justifies **separate private task artifacts**, not audit bodies.
+
+Owner-authenticated MCP can enable versioned `web_extract_diagnostics_v1` capture per instance;
+it is off by default. Enabling applies only to tasks started afterward. Disabling revokes future
+writes even in active tasks. Task policy generation and purge fences are checked in the same atomic
+D1 statement that commits each artifact and its byte reservation. These are sanitized observable
+model inputs/tool responses, snapshots and outcome artifacts, never hidden reasoning or credentials.
+Ledger and trace rows still contain IDs, shape, counts and safe codes only.
+
+Payloads expire seven days from task creation, with hard 2 MiB/task and 20 MiB/account quotas;
+quota exhaustion stops capture, not the lookup, and is explicit. Deduplication is per task. Payload
+and quota are one private D1 row, so failure rolls back both; purge/expiry/deletion releases quota.
+Purge fences the task before removing payloads so an in-flight writer cannot recreate them. Reads
+are owner/instance/task scoped, independently authorized and chunked. App grants remain outcome-only
+and cannot enable capture, read these artifacts or acquire owner diagnostics. Metadata/tombstones
+expire after fourteen days and state disabled, missing, expired, purged, capped or recording gaps.
+
+Sanitization may remove necessary information or invalidate embedded JSON. Artifacts are marked
+sanitized/non-replayable when changed; they are never promised to be raw or complete reproductions.
+Capture never runs a model or browser by itself, auto-exports content or stores a prompt in a public
+issue. Existing historic tasks are not backfilled with today's prompt. This exception does not
+create a general transcript capture path or supersede A1/A3/A4/A5.

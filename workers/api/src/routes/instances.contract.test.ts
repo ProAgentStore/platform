@@ -1,3 +1,4 @@
+import { registerWebExtractDiagnosticRoutes } from "./instances-web-extract-diagnostics.js";
 import { registerBrowserSettingsRoutes } from "./instances-browser-settings.js";
 import { registerWebsiteAccessRoutes } from "./instances-website-access.js";
 import { registerBrowserModeRoutes } from "./instances-browser-mode.js";
@@ -151,6 +152,7 @@ const PARAMS: Record<string, string> = {
 	takeoverId: "takeover-1",
 	index: "0",
 	artifactId: "a".repeat(64),
+ digest:"a".repeat(64),
 	docId: "doc-1",
 	turnId: "turn-1",
 	uploadId: "upload-1",
@@ -349,6 +351,11 @@ const ROUTES = [
 	"GET /:instanceId/browser-settings",
 	"PUT /:instanceId/browser-settings",
 	"GET /:instanceId/browser-settings/session",
+	"GET /:instanceId/web-extract-capture",
+	"PUT /:instanceId/web-extract-capture",
+	"GET /:instanceId/web-extract-diagnostics/:taskId",
+	"GET /:instanceId/web-extract-diagnostics/:taskId/artifacts/:digest",
+	"DELETE /:instanceId/web-extract-diagnostics/:taskId/artifacts",
 	"GET /:instanceId/website-requests",
 	"GET /:instanceId/website-requests/:requestId",
 	"POST /:instanceId/website-requests/:requestId/answer",
@@ -503,6 +510,7 @@ const HELPERS: Record<string, (app: Hono<{ Bindings: Env }>) => void> = {
 	"instances-browser-evidence.ts": registerBrowserEvidenceRoutes,
 	"instances-website-access.ts": registerWebsiteAccessRoutes,
 	"instances-browser-settings.ts": registerBrowserSettingsRoutes,
+ "instances-web-extract-diagnostics.ts":registerWebExtractDiagnosticRoutes,
 	"instances-browser-mode.ts": registerBrowserModeRoutes,
 	"instances-apply.ts": registerApplyRoutes,
 	"instances-operator-manual.ts": registerOperatorManualRoutes,
@@ -602,6 +610,7 @@ const OWNERSHIP: Record<string, string[]> = {
 	"instances-native.ts": ["GET /:instanceId/native/preflight"],
 	"instances-website-access.ts": ["GET /:instanceId/website-requests", "GET /:instanceId/website-requests/:requestId", "POST /:instanceId/website-requests/:requestId/answer", "GET /:instanceId/website-grants", "DELETE /:instanceId/website-grants/:hostname"],
 	"instances-browser-settings.ts": ["GET /:instanceId/browser-settings", "PUT /:instanceId/browser-settings", "GET /:instanceId/browser-settings/session"],
+ "instances-web-extract-diagnostics.ts":["GET /:instanceId/web-extract-capture","PUT /:instanceId/web-extract-capture","GET /:instanceId/web-extract-diagnostics/:taskId","GET /:instanceId/web-extract-diagnostics/:taskId/artifacts/:digest","DELETE /:instanceId/web-extract-diagnostics/:taskId/artifacts"],
 	"instances-browser-mode.ts": ["GET /:instanceId/browser-mode", "PUT /:instanceId/browser-mode"],
 	"instances-browser-screenshots.ts": ["GET /:instanceId/browser-screenshots", "PUT /:instanceId/browser-screenshots"],
 	"instances-lifecycle.ts": ["POST /:instanceId/pause", "POST /:instanceId/resume", "POST /:instanceId/enable", "POST /:instanceId/disable"],
@@ -930,6 +939,11 @@ const GATES: Record<string, [number, number]> = {
 	"GET /:instanceId/browser-settings": [401, 404],
 	"PUT /:instanceId/browser-settings": [401, 404],
 	"GET /:instanceId/browser-settings/session": [401, 404],
+	"GET /:instanceId/web-extract-capture": [401,404],
+	"PUT /:instanceId/web-extract-capture": [401,404],
+	"GET /:instanceId/web-extract-diagnostics/:taskId": [401,404],
+	"GET /:instanceId/web-extract-diagnostics/:taskId/artifacts/:digest": [401,404],
+	"DELETE /:instanceId/web-extract-diagnostics/:taskId/artifacts": [401,404],
 	"GET /:instanceId/browser-mode": [401, 404],
 	"PUT /:instanceId/browser-mode": [401, 404],
 	"GET /:instanceId/browser-screenshots": [401, 404],

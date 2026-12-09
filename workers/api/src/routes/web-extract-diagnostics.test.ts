@@ -1,0 +1,30 @@
+import { Hono } from "hono";
+import { beforeEach,afterEach,it,expect,vi } from "vitest";
+import { HttpError } from "../lib/auth.js";
+import { realSchemaD1,seedTenant,type RealSchemaD1 } from "../lib/d1-sqlite.js";
+import { registerWebExtractDiagnosticRoutes } from "./instances-web-extract-diagnostics.js";
+import { createDiagnosticManifest } from "../lib/web-extract/diagnostic-store.js";
+import type { Env } from "../types.js";
+vi.mock("../lib/auth.js",async()=>({...await vi.importActual<typeof import("../lib/auth.js")>("../lib/auth.js"),requireUser:async()=>({uid:"u1",roles:[]})}));
+let d1:RealSchemaD1,env:Env,app:Hono<{Bindings:Env}>;
+beforeEach(()=>{d1=realSchemaD1();seedTenant(d1,{userId:"u1",instanceIds:["i1","i2"]});seedTenant(d1,{userId:"u2",instanceIds:["other"]});env={DB:d1.DB} as Env;app=new Hono();registerWebExtractDiagnosticRoutes(app);app.onError((e,c)=>e instanceof HttpError?c.json({error:e.message},e.status as 400):c.json({error:String(e)},500));});
+afterEach(()=>d1.close());
+const call=async(path:string,method="GET",body?:unknown)=>{const r=await app.request(path,{method,headers:{"Content-Type":"application/json"},...(body&&method!=="GET"?{body:JSON.stringify(body)}:{})},env);return {status:r.status,body:await r.json()};};
+it("reads default policy without a runner, requires versioned acceptance, rejects foreign owner and unknown fields",async()=>{
+ expect((await call("/i1/web-extract-capture")).body).toMatchObject({enabled:false,disclosure:"web_extract_diagnostics_v1"});
+ expect((await call("/i1/web-extract-capture","PUT",{enabled:true})).status).toBe(400);
+ expect((await call("/i1/web-extract-capture","PUT",{enabled:true,accept:"web_extract_diagnostics_v1"})).body).toMatchObject({enabled:true,generation:1});
+ expect((await call("/i1/web-extract-capture","PUT",{enabled:false})).body).toMatchObject({enabled:false,generation:2});
+ expect((await call("/i1/web-extract-capture","PUT",{enabled:true,accept:"web_extract_diagnostics_v1",bodyCapture:true})).status).toBe(400);
+ for(const method of ["GET","PUT"])expect((await call("/other/web-extract-capture",method,{enabled:false})).status).toBe(404);
+});
+it("binds artifacts/read/purge to task plus instance and keeps purge tombstone",async()=>{
+ await call("/i1/web-extract-capture","PUT",{enabled:true,accept:"web_extract_diagnostics_v1"});
+ await createDiagnosticManifest(env,{userId:"u1",instanceId:"i1",taskId:"task1"},{version:1},{instruction:"Synthetic data"});
+ const read=await call("/i1/web-extract-diagnostics/task1");expect(read.status).toBe(200);const hash=read.body.steps[0].artifacts[0].digest;
+ expect((await call(`/i1/web-extract-diagnostics/task1/artifacts/${hash}`)).body.content).toContain("Synthetic data");
+ for(const instance of ["i2","other"])expect((await call(`/${instance}/web-extract-diagnostics/task1/artifacts/${hash}`)).status).toBe(404);
+ expect((await call("/i2/web-extract-diagnostics/task1/artifacts","DELETE")).status).toBe(404);
+ expect((await call("/i1/web-extract-diagnostics/task1/artifacts","DELETE")).body).toMatchObject({purged:true});
+ expect((await call(`/i1/web-extract-diagnostics/task1/artifacts/${hash}`)).body).toMatchObject({state:"purged",content:null});
+});

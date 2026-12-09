@@ -14,6 +14,10 @@
  * No approval step exists on this path: `requiresApproval` is never read from the request. That is
  * only acceptable because of the sandbox (`sandbox.ts`, and the runner's own copy of it).
  */
+import { createDiagnosticManifest, markRecordingGap } from "./diagnostic-store.js";
+import { digest, diagnosticAttribution } from "./diagnostic-contract.js";
+import { WEB_EXTRACT_SYSTEM_PROMPT } from "./decide.js";
+import { WEB_EXTRACT_TOOLS } from "./sandbox.js";
 import { HttpError } from "../auth.js";
 import { createLoopRun, finishLoopRun } from "../agent-loop-store.js";
 import { accountCeilingRefusal, openBudget } from "../delegation-budget-store.js";
@@ -46,7 +50,7 @@ export function parseWebExtractInput(input: unknown): WebExtractJob {
 	return { instruction: instruction.trim(), formatRules: formatRules ?? "", schema };
 }
 
-export async function startWebExtract(env: Env, instanceId: string, userId: string, input: unknown): Promise<Record<string, unknown>> {
+export async function startWebExtract(env: Env, instanceId: string, userId: string, input: unknown, attribution?: {app?:string;grantId?:string;requestId?:string;attemptId?:string}): Promise<Record<string, unknown>> {
 	const job = parseWebExtractInput(input);
 
 	// Pause is the owner's emergency stop and covers new runs too (#1758). Read fresh; a failed read is not a pause (same rule as the driver gate). Anything not active, i.e. paused or cancelled, refuses.
@@ -104,6 +108,12 @@ export async function startWebExtract(env: Env, instanceId: string, userId: stri
 		const budgetId = (await openBudget(env, userId, instanceId)).id;
 		const made = await createLoopRun(env, { runId: loopRunId, userId, instanceId, objective: "Web lookup", maxIterations: WEB_EXTRACT_LIMITS.maxSteps, budgetId, startedAt: Date.now() });
 		if (!made) throw new HttpError(500, "The lookup could not be started.");
+		try {
+		 await createDiagnosticManifest(env,{taskId,instanceId,userId},{version:1,workflowId:taskId,loopRunId,budgetId,apiBuild:env.API_BUILD??"unknown",runnerVersion:runtime.runner_version??null,runnerCapabilities:Array.isArray(capabilities)?capabilities.filter(x=>typeof x==="string").slice(0,40).map(x=>String(x).slice(0,100)):[],budgets:WEB_EXTRACT_LIMITS,platformPromptDigest:await digest(WEB_EXTRACT_SYSTEM_PROMPT),toolSchemaDigest:await digest(JSON.stringify(WEB_EXTRACT_TOOLS)),attribution:diagnosticAttribution(attribution),nativeEvidence:"not_collected"},job);
+		} catch {
+		 await markRecordingGap(env,{taskId,instanceId,userId});
+		 await logEvent(env,{source:"web-extract",event:"web_extract.diagnostic_gap",level:"warn",message:"Lookup diagnostic manifest could not be retained",userId,instanceId,traceId:taskId}).catch(()=>undefined);
+		}
 		await env.WEB_EXTRACT.create({ id: taskId, params: { instanceId, userId, taskId, job, budgetId, loopRunId } });
 		void touchInstanceActivity(env, instanceId, userId);
 		await logEvent(env, { source: "web-extract", event: "web_extract.start", message: "Web lookup started", userId, instanceId, traceId: taskId });

@@ -32,6 +32,7 @@ export interface WebExtractTaskView {
 	id: string;
 	type: typeof WEB_EXTRACT_TASK_TYPE;
 	status: WebExtractStatus;
+	diagnostics: {taskId:string;version:1};
 	result?: Record<string, unknown>;
 	sources: string[];
 	error?: WebExtractError;
@@ -52,6 +53,7 @@ function view(row: RunRow): WebExtractTaskView {
 	return {
 		id: row.id,
 		type: WEB_EXTRACT_TASK_TYPE,
+		diagnostics:{taskId:row.id,version:1},
 		status: row.status,
 		...(result ? { result } : {}),
 		sources: parseList(row.sources),
@@ -115,7 +117,7 @@ export async function markWebExtractRunning(env: Env, taskId: string): Promise<v
 
 /** A sign of life — keeps {@link claimWebExtractRun} from closing a run that is still working. */
 export async function touchWebExtractRun(env: Env, taskId: string, visited: string[], steps: number): Promise<void> {
-	await env.DB.prepare("UPDATE web_extract_runs SET visited = ?1, steps = ?2, updated_at = ?3 WHERE id = ?4 AND status IN ('queued', 'running')").bind(JSON.stringify(visited), steps, sqlTime(), taskId).run();
+	await env.DB.prepare("UPDATE web_extract_runs SET visited = CASE WHEN json_array_length(visited)>json_array_length(?1) THEN visited ELSE ?1 END, steps = MAX(steps,?2), updated_at = ?3 WHERE id = ?4 AND status IN ('queued', 'running')").bind(JSON.stringify(visited), steps, sqlTime(), taskId).run();
 }
 
 export interface FinishedRun {

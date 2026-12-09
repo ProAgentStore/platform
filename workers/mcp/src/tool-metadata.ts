@@ -117,6 +117,11 @@ export function titleFor(name: string): string {
 /** What the server ANNOUNCES about a tool. Same vocabulary as `McpScope` on purpose: this
  *  is the enforced classification restated, not a second one. */
 export const TOOL_RISK: Record<string, McpScope> = {
+	get_web_extract_capture: "read",
+	set_web_extract_capture: "write",
+	web_extract_diagnostics: "read",
+	web_extract_artifact: "read",
+	purge_web_extract_capture: "destructive",
 	browser_run_calls: "read",
 	browser_run_state: "read",
 	browser_run_screenshots: "read",

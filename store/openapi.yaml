@@ -1640,6 +1640,104 @@ components:
           format: uri
 
 paths:
+  /v1/instances/{instanceId}/web-extract-capture:
+    get:
+      operationId: getWebExtractCapture
+      summary: Read owner-only default-off lookup diagnostic capture policy
+      description: No runner/model call. Returns versioned disclosure, generation and fixed payload/metadata retention and quota limits. App grants cannot access owner diagnostic routes.
+      tags: [Instances]
+      parameters: [{ $ref: "#/components/parameters/InstanceId" }]
+      responses:
+        "200":
+          description: Capture policy and disclosure
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      operationId: setWebExtractCapture
+      summary: Enable new-task capture with owner acceptance or revoke future active-task writes
+      description: Enabling requires the current disclosure string. Default off; 7-day payload retention, 2 MiB/task, 20 MiB/account. Disabling prevents further writes in active tasks without deleting retained artifacts. Starts no task.
+      tags: [Instances]
+      parameters: [{ $ref: "#/components/parameters/InstanceId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              additionalProperties: false
+              properties:
+                enabled: { type: boolean }
+                accept: { type: string, const: web_extract_diagnostics_v1 }
+      responses:
+        "200":
+          description: Saved policy, generation and disclosure
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/instances/{instanceId}/web-extract-diagnostics/{taskId}:
+    get:
+      operationId: getWebExtractDiagnostics
+      summary: Page an owned lookup's immutable manifest, observable steps and usage receipts
+      description: Stable task-bound cursor; follow nextCursor while hasMore. Rows and whole wire envelope are bounded; oversized metadata is explicitly marked. Usage has separate total/count/hasMore metadata and advances in the same cursor. Missing/disabled/expired/purged/capped/redacted or recording-gap coverage is explicit. Native browser evidence is not collected. Reads never replay a task.
+      tags: [Instances]
+      parameters:
+        - { $ref: "#/components/parameters/InstanceId" }
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 25, default: 25 } }
+      responses:
+        "200":
+          description: Manifest, coverage, usage page, ordered steps and continuation
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/instances/{instanceId}/web-extract-diagnostics/{taskId}/artifacts/{digest}:
+    get:
+      operationId: getWebExtractDiagnosticArtifact
+      summary: Read one separately authorized sanitized private artifact in bounded chunks
+      description: Owner/instance/task-bound digest from diagnostics. Returns content, nextOffset and hasMore or an explicit missing/expired/purged/capture-disabled state. Sanitized bytes are not an exact raw replay. Does not expose hidden reasoning, credentials or public artifact URLs.
+      tags: [Instances]
+      parameters:
+        - { $ref: "#/components/parameters/InstanceId" }
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+        - { name: digest, in: path, required: true, schema: { type: string, pattern: "^[a-f0-9]{64}$" } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: Chunk and retained format/byte/sanitization metadata or explicit unavailable state
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/instances/{instanceId}/web-extract-diagnostics/{taskId}/artifacts:
+    delete:
+      operationId: purgeWebExtractDiagnosticArtifacts
+      summary: Purge one task's private diagnostic payloads and fence future writes
+      description: Keeps a bounded metadata tombstone. Atomic purge fence prevents active/in-flight writers recreating deleted payloads. Does not cancel/retry the lookup; metadata expires after 14 days.
+      tags: [Instances]
+      parameters:
+        - { $ref: "#/components/parameters/InstanceId" }
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Task identifier and purged true
+          content:
+            application/json:
+              schema: { type: object, properties: { taskId: { type: string }, purged: { type: boolean, const: true } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   # ── Health ────────────────────────────────────────────────────────────────
 

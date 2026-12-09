@@ -1303,4 +1303,5 @@ export const SURFACE_LOCK: Record<string, string> = {
 	"0.1.234": "sha256:6a9dfa2ff37d8479c3f1df51400fdb090a4ed7baf6c12e38e10494d9a449a3f0", // #1731: coding_loop_start max_iterations defaults to 30 for coding agents (no client-side 10); get_instance_loop_limits describes effectiveDefault/resolvedDefault.
 	"0.1.235": "sha256:9a44f7db48cef5b2f7a20e7188ed8dc00b31f52a8a7bb635b36e9f7c131c0803", // #1743: mcp_audit_log takes api_request_id, the audit lookup by the API correlation id a coordinator decision's linked call names; request_id (the JSON-RPC id) is unchanged.
 	"0.1.236": "sha256:a57e237d673e1f793e2fc7be35fa87144891e475b7aee3569fa248470be04a16", // #1772: the application tools are retired to pointers at the Jobs app; jobs_pipeline_runs and migrate_legacy_applications added; set_application_runner_settings loses its auto-submit confirm.
+	"0.1.237": "sha256:9015cc88422596ccecd48f7a9c62c0807c9d33c81834a5e734665c147e34eb31", // #1773: five owner-only lookup diagnostic/capture tools on the #1772 retired-application surface.
 };

@@ -1,3 +1,4 @@
+import { registerWebExtractDiagnosticTools } from "./web-extract-diagnostics.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import type { McpEnv } from "../http.js";
@@ -292,7 +293,12 @@ const TABLE: Record<string, Row> = {
 	add_instance_knowledge: ["knowledge", "write", null, "envelope", "content,dry_run,instance_id,source,source_url,title,token"],
 	account_activity: ["recent", "read", null, null, "include_paused,token"],
 	fleet_snapshot: ["recent", "read", null, null, "include_paused,status,tags,token"],
-	agent_trace: ["observability", "none", null, null, "cursor,instance_id,level,limit,offset,scope,since,source,token,trace_id,until"],
+	get_web_extract_capture: ["webExtractDiagnostics", "read", null, null, "instance_id,token"],
+ set_web_extract_capture: ["webExtractDiagnostics", "write", null, "envelope", "accept,dry_run,enabled,instance_id,token"],
+ web_extract_diagnostics: ["webExtractDiagnostics", "read", null, null, "cursor,instance_id,limit,task_id,token"],
+ web_extract_artifact: ["webExtractDiagnostics", "read", null, null, "digest,instance_id,offset,task_id,token"],
+ purge_web_extract_capture: ["webExtractDiagnostics", "destructive", "purge_web_extract_capture", "envelope", "confirm,dry_run,instance_id,task_id,token"],
+ agent_trace: ["observability", "none", null, null, "cursor,instance_id,level,limit,offset,scope,since,source,token,trace_id,until"],
 	apply_account_coding_default: ["account", "runtime", null, "envelope", "dry_run,token"],
 	apply_to_job: ["apply", "destructive", null, null, "instance_id,token,url"],
 	approve_instance_task: ["runtime", "runtime", null, "envelope", "dry_run,instance_id,task_id,token"],
@@ -787,6 +793,7 @@ const REGISTRARS: Record<string, (s: unknown, c: InstanceToolsCtx) => void> = {
 	browserSettings: registerBrowserSettingsTools as any,
 	websiteAccess: registerWebsiteAccessTools as any,
 	browserEvidence: registerBrowserEvidenceTools as any,
+ webExtractDiagnostics:registerWebExtractDiagnosticTools as any,
 	gmailScout: registerGmailScoutTools as any,
 	coderBrain: registerCoderBrainTools as any,
 	applications: registerApplicationTools as any,

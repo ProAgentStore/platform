@@ -1,3 +1,5 @@
+import { observeAiCall, type AiCallObserver } from "./ai-call-observation.js";
+import { providerErrorKind } from "./provider-error-kind.js";
 import { decryptKey } from "./crypto.js";
 import { backfillKeyHint } from "./key-hint-backfill.js";
 import { anthropicAdapter } from "./anthropic.js";
@@ -42,7 +44,7 @@ export async function runUserWorkersAi(
 	/** `honorModel`: the owner PICKED this model (#852) — a Workers AI pick runs on Workers AI even
 	 *  when an Anthropic key is also stored. Without it the long-standing order below applies.
 	 *  `provider`: the provider this TURN already ran on (#853 finding 9) — it continues there or fails. */
-	opts?: { honorModel?: boolean; provider?: AiProvider; anthropicModel?: AnthropicModelId },
+	opts?: { honorModel?: boolean; provider?: AiProvider; anthropicModel?: AnthropicModelId; observe?: AiCallObserver },
 ): Promise<unknown> {
 	// Explicit provider routing is independent of the role policy: Haiku may handle ticket work, never coding.
 	if (opts?.anthropicModel !== undefined && anthropicModelProblem(opts.anthropicModel)) throw new UserAiProviderError(anthropicModelProblem(opts.anthropicModel) as string, 400);
@@ -66,12 +68,12 @@ export async function runUserWorkersAi(
 	if (opts?.provider === "anthropic" || opts?.anthropicModel !== undefined) {
 		const key = await getUserProviderKey(env, userId, "anthropic");
 		if (!key) throw new UserAiCredentialsError(opts?.anthropicModel ? "The selected model uses your Anthropic API key. Add it in Profile → API Keys." : midTurnLoss("Anthropic", "the Anthropic key"));
-		return completeWith(anthropicAdapter, env, userId, key, opts.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL, body, ctx);
+		return completeWith(anthropicAdapter, env, userId, key, opts.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL, body, ctx, opts?.observe);
 	}
 	if (opts?.provider === "cloudflare") {
 		const creds = await getUserCloudflareAiCredentials(env, userId).catch(() => null);
 		if (!creds) throw new UserAiCredentialsError(midTurnLoss("Cloudflare Workers AI", "the Cloudflare credentials"));
-		return completeWith(cloudflareAdapter, env, userId, creds, model, body, ctx);
+		return completeWith(cloudflareAdapter, env, userId, creds, model, body, ctx, opts?.observe);
 	}
 	if (opts?.honorModel && isWorkersAiModel(model)) {
 		// The owner PICKED this model, so it runs here or the turn fails saying why (#853 finding 8).
@@ -79,7 +81,7 @@ export async function runUserWorkersAi(
 		// whenever the credentials were removed, revoked or unreadable after the pick was checked; and a
 		// read that failed on a LATER round flipped the provider mid-turn (#853 finding 9).
 		const picked = await getUserCloudflareAiCredentials(env, userId).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-		if (!(picked instanceof Error)) return completeWith(cloudflareAdapter, env, userId, picked, model, body, ctx);
+		if (!(picked instanceof Error)) return completeWith(cloudflareAdapter, env, userId, picked, model, body, ctx, opts?.observe);
 		// No row at all is the one error thrown with the class's default message.
 		const removed = picked instanceof UserAiCredentialsError && picked.message === new UserAiCredentialsError().message;
 		throw new UserAiCredentialsError(
@@ -93,12 +95,12 @@ export async function runUserWorkersAi(
 	if (anthropicKey) {
 		// content is usually a string, but may be an array of content blocks (e.g. a
 		// PDF `document` block for résumé parsing) — passed straight through to Anthropic.
-		return completeWith(anthropicAdapter, env, userId, anthropicKey, DEFAULT_ANTHROPIC_MODEL, body, ctx);
+		return completeWith(anthropicAdapter, env, userId, anthropicKey, DEFAULT_ANTHROPIC_MODEL, body, ctx, opts?.observe);
 	}
 
 	const cfCredentials = await getUserCloudflareAiCredentials(env, userId).catch(() => null);
 	if (cfCredentials) {
-		return completeWith(cloudflareAdapter, env, userId, cfCredentials, model, body, ctx);
+		return completeWith(cloudflareAdapter, env, userId, cfCredentials, model, body, ctx, opts?.observe);
 	}
 
 	throw new UserAiCredentialsError("Add an API key in Profile → API Keys (Anthropic or Cloudflare Workers AI).");
@@ -117,8 +119,12 @@ async function completeWith<Cred, Req extends { model: string }, Raw>(
 	model: string,
 	body: unknown,
 	ctx?: UsageContext,
+	observer?: AiCallObserver,
 ): Promise<unknown> {
 	const req = adapter.buildRequest(body, model, ctx);
+	const callId = crypto.randomUUID(), at = Date.now();
+	await observeAiCall(observer, { phase: "started", callId, at, provider: adapter.id, model: req.model, request: req });
+	try {
 	const res = await adapter.send(req, credential);
 	if (!res.ok) {
 		const wire = await adapter.parseError(res, req, credential);
@@ -131,8 +137,16 @@ async function completeWith<Cred, Req extends { model: string }, Raw>(
 	const raw = await adapter.readSuccess(res, req);
 	await recordProviderCallSuccess(env, userId, adapter.id, adapter.credentialRef(credential));
 	// Ledger the call for the Usage page. Best-effort: recordUsage swallows all errors, so it can never break the AI call.
-	if (ctx) await recordUsage(env, { ...ctx, userId, provider: adapter.id, model: req.model }, adapter.usage(raw));
-	return adapter.toResult(raw, req);
+	const usage = adapter.usage(raw);
+	const usageId = ctx ? await recordUsage(env, { ...ctx, userId, provider: adapter.id, model: req.model, receiptId: callId }, usage) : null;
+	const result = adapter.toResult(raw, req);
+	const toolCalls = result && typeof result === "object" && "tool_calls" in result ? result.tool_calls : undefined;
+	await observeAiCall(observer, { phase: "completed", callId, at: Date.now(), provider: adapter.id, model: req.model, durationMs: Date.now()-at, usage, usageId, toolCalls });
+	return result;
+	} catch (error) {
+	 await observeAiCall(observer, { phase: "failed", callId, at: Date.now(), provider: adapter.id, model: req.model, durationMs: Date.now()-at, code: providerErrorKind(error) ?? "provider_error" });
+	 throw error;
+	}
 }
 
 export async function getUserProviderKey(

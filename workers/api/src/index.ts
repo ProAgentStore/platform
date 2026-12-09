@@ -1,3 +1,4 @@
+import { sweepDiagnosticArtifacts } from "./lib/web-extract/diagnostic-store.js";
 import { sweepBrowserEvidence } from "./lib/browser-evidence.js";
 import { sweepExpiredWebExtractRuns } from "./lib/web-extract/store.js";
 import { Hono } from "hono";
@@ -478,6 +479,7 @@ export default {
 		// Replay screenshots past their retention (#1063): the R2 object and its row, together.
 		ctx.waitUntil(sweepBrowserEvidence(env).catch((err) => logUnhandled(env, err, { path: "scheduled:browser-evidence", method: "CRON" })));
 		// #1751: web.extract results are kept only briefly (seven days), then deleted.
+		ctx.waitUntil(sweepDiagnosticArtifacts(env).catch((err) => logUnhandled(env, err, {path:"scheduled:web-extract-diagnostics-retention",method:"CRON"})));
 		ctx.waitUntil(sweepExpiredWebExtractRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:web-extract-retention", method: "CRON" })));
 		ctx.waitUntil(sweepExpiredBrowserArtifacts(env).catch((err) => logUnhandled(env, err, { path: "scheduled:browser-artifacts", method: "CRON" })));
 		// The Runner owns the ten-minute reconciliation deadline.  Pull the terminal result here so

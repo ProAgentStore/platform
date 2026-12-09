@@ -175,3 +175,24 @@ describe("a request a provider cannot carry is refused before any network call",
 		expect(batches).toBe(0);
 	});
 });
+
+describe("actual execution receipts for lookup diagnostics (#1773)",()=>{
+ it("observes the routed model at execution and links exactly one real usage row, without credential or hidden reasoning output",async()=>{
+  await store("anthropic",ANTHROPIC_KEY);vi.stubGlobal("fetch",async()=>anthropicOk());
+  const observations:import("./ai-call-observation.js").AiCallObservation[]=[];
+  await runUserWorkersAi(env,"u1","nominal-other-model",{messages:[{role:"user",content:"Synthetic request"}],maxTokens:8192},{kind:"chat",instanceId:"i1",traceId:"task-synthetic"},{observe:async e=>{observations.push(e);}});
+  expect(observations.map(e=>e.phase)).toEqual(["started","completed"]);
+  const end=observations[1];const rows=d1.sqlite.prepare("SELECT id,model,provider,trace_id,input_tokens,output_tokens FROM ai_usage WHERE trace_id='task-synthetic'").all();expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({id:end.usageId,model:end.model,provider:"anthropic",input_tokens:5,output_tokens:3});
+  expect(end.model).not.toBe("nominal-other-model");expect(end.callId).toBe(observations[0].callId);
+  expect(JSON.stringify(observations)).not.toContain(ANTHROPIC_KEY);expect(end).not.toHaveProperty("content");
+ });
+ it("records failed provider calls and isolates a broken diagnostic observer from actual execution",async()=>{
+  await store("anthropic",ANTHROPIC_KEY);vi.stubGlobal("fetch",async()=>anthropicRefusal(400,"Output blocked by content filtering policy"));
+  const observations:import("./ai-call-observation.js").AiCallObservation[]=[];
+  await expect(runUserWorkersAi(env,"u1","nominal",{messages:[{role:"user",content:"Synthetic"}]},{kind:"chat",instanceId:"i1",traceId:"task-failed"},{observe:async e=>{observations.push(e);}})).rejects.toThrow();
+  expect(observations.at(-1)).toMatchObject({phase:"failed",provider:"anthropic",code:"content_filter"});
+  vi.stubGlobal("fetch",async()=>anthropicOk());
+  await expect(runUserWorkersAi(env,"u1","nominal",{messages:[{role:"user",content:"Synthetic"}]},undefined,{observe:async()=>{throw new Error("diagnostic outage");}})).resolves.toBeDefined();
+ });
+});

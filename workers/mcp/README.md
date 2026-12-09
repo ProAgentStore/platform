@@ -163,7 +163,7 @@ implementation.
 
 ## Tools
 
-**447 tool registrations.** 418 are always registered; 29 are gated to the console
+**452 tool registrations.** 423 are always registered; 29 are gated to the console
 surfaces of the connected user's subscribed agents (`apply`, `repo`, `coding`), so a
 Repo Chat user never sees `apply_to_job`.
 
@@ -380,6 +380,11 @@ Agent-scoped (the creator's template), not instance-scoped.
 | `get_instance_browser_verification` | Browser verification settings for one instance (#1031): enabled, runtime (pinned / any_eligible), fallback, wait limit, takeover preference, mobile; plus whether the agent declares a local browser, its pin, and the events it raises (push decided by the notification policy) | read | | |
 | `set_instance_browser_verification` | Change those settings; turning it on needs a declared local browser, out-of-range values are refused, never clamped. Not the pin, consent or notifications | write | yes | |
 | `get_instance_browser_settings` | Read next-session browser engine, visibility and profile policy, with inheritance | read | | |
+| `get_web_extract_capture` | Read owner-only default-off lookup payload capture policy and versioned disclosure | read | | |
+| `set_web_extract_capture` | Enable new-task capture with accepted disclosure, or revoke further active-task capture | write | yes | |
+| `web_extract_diagnostics` | Page versioned lookup metadata, steps and actual usage receipts; explicit missing/retention coverage | read | | |
+| `web_extract_artifact` | Read separately authorized sanitized lookup payload chunks | read | | |
+| `purge_web_extract_capture` | Delete one lookup's captured payloads and fence further writes; metadata tombstone remains | destructive | yes | `purge_web_extract_capture` |
 | `browser_run_calls` | Ordered browser calls and bounded errors for one owned run, with pagination and explicit evidence gaps | read | | |
 | `browser_run_state` | Current or last-observed tab, selected page and modal state for one owned run, with availability and observation time | read | | |
 | `browser_run_screenshots` | Page the recorded screenshot metadata for one owned browser run | read | | |

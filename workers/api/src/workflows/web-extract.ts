@@ -1,3 +1,6 @@
+import { traceUrl } from "../lib/local-browser/contract.js";
+import { diagnosticModelObserver } from "../lib/web-extract/diagnostic-observer.js";
+import { recordDiagnosticStep } from "../lib/web-extract/diagnostic-store.js";
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { withinBudget } from "../lib/apply-decide-budget.js";
 import { browserRunTick } from "../lib/browser-run.js";
@@ -9,7 +12,7 @@ import { callRunner, getBoundRunnerConn, type RunnerConn } from "../lib/runner-c
 import { isTransientInfraError } from "../lib/transient-error.js";
 import { decideWebExtract } from "../lib/web-extract/decide.js";
 import { runWebExtract, type WebExtractJob, type WebExtractOutcome, type WebExtractPage } from "../lib/web-extract/loop.js";
-import { finishWebExtractRun, markWebExtractRunning, touchWebExtractRun } from "../lib/web-extract/store.js";
+import { finishWebExtractRun, getWebExtractRun, markWebExtractRunning, touchWebExtractRun } from "../lib/web-extract/store.js";
 import type { Env } from "../types.js";
 
 export interface WebExtractParams {
@@ -55,7 +58,9 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 			// A deploy interrupting a step is replayed by the platform, not a failed run (#546).
 			if (isTransientInfraError(msg)) throw err;
 			await logError(this.env, { source: "web-extract", userId, status: 500, message: `web.extract workflow crashed: ${msg}`, context: { instanceId, taskId } }).catch(() => undefined);
-			const crashed: WebExtractOutcome = { status: "failed", sources: [], error: "failed", reason: "The lookup stopped unexpectedly.", steps: 0, visited: [] };
+			const progress = await getWebExtractRun(this.env,instanceId,userId,taskId).catch(()=>null);
+			await recordDiagnosticStep(this.env,{taskId,instanceId,userId},{key:`crash:${crypto.randomUUID()}`,kind:"workflow.failed",metadata:{code:"workflow_crash",progressCoverage:"last_checkpoint",steps:progress?.steps??null}});
+			const crashed: WebExtractOutcome = { status: "failed", sources: [], error: "failed", reason: "The lookup stopped unexpectedly.", steps: progress?.steps??0, visited: progress?.visited??[] };
 			await this.close(await getBoundRunnerConn(this.env, instanceId, userId).catch(() => null), event.payload, crashed);
 			return crashed;
 		}
@@ -79,14 +84,16 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 		let steps = 0;
 		const outcome = await runWebExtract({
 			now: () => Date.now(),
+			onEvidence: async input => { await recordDiagnosticStep(env,{taskId,instanceId,userId},input); await touchWebExtractRun(env,taskId,visited,steps).catch(()=>undefined); },
 			// The decision crosses the step boundary as JSON text: its `result` is arbitrary model JSON, which the step's `Serializable` type cannot follow.
 			decide: async (p) => {
 				steps++;
+				await touchWebExtractRun(env,taskId,visited,steps).catch(()=>undefined);
 				// Reserve, call, settle in ONE step (see `withinBudget`): the run draws on the account's spend pool like every other autonomous run.
 				const text = await step.do(`s${n++}-decide`, retry, async () => JSON.stringify(await withinBudget(
 					env,
 					{ userId, instanceId, budgetId },
-					() => decideWebExtract(env, userId, p, { kind: "chat", instanceId, traceId: taskId }),
+					() => decideWebExtract(env, userId, p, { kind: "chat", instanceId, traceId: taskId }, diagnosticModelObserver(env,{taskId,instanceId,userId},steps)),
 					(message) => { const reason = message ?? "This lookup hit its spend limit."; return { decision: { kind: "refused" as const, reason }, budgetRefusal: reason }; },
 				)));
 				return JSON.parse(text) as Awaited<ReturnType<Parameters<typeof runWebExtract>[0]["decide"]>>;
@@ -109,12 +116,14 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 				if (r.websiteAccess) return { url: r.websiteAccess.url ?? "", title: "", snapshot: "(this website is not permitted by the owner's website access policy)" };
 				return { url: r.url, title: r.title, snapshot: r.snapshot, challenge: r.challenge, ...(r.cancelled ? { cancelled: true } : {}) };
 			}),
-			onVisit: (url) => step.do(`s${n++}-visit`, async () => {
-				if (visited.length < MAX_VISITED) visited.push(url);
+			onVisit: async (url) => {
+				if (visited.length < MAX_VISITED && !visited.includes(url)) visited.push(url);
+				await step.do(`s${n++}-visit`, async () => {
 				await touchWebExtractRun(env, taskId, visited, steps);
-				await logEvent(env, { source: "web-extract", event: "web_extract.visit", message: url, userId, instanceId, traceId: taskId, context: { url } }).catch(() => undefined);
+				await logEvent(env, { source: "web-extract", event: "web_extract.visit", message: traceUrl(url), userId, instanceId, traceId: taskId, context: { url:traceUrl(url) } }).catch(() => undefined);
 				return true;
-			}).then(() => undefined),
+			});
+			},
 		}, job, startedAt);
 
 		await step.do("close", () => this.close(conn, event.payload, outcome).then(() => true));
@@ -124,6 +133,7 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 	/** Record the terminal state, close the runner's task (which releases its throwaway profile), and trace it. */
 	private async close(conn: RunnerConn | null, p: WebExtractParams, o: WebExtractOutcome): Promise<void> {
 		const env = this.env;
+		await recordDiagnosticStep(env,{taskId:p.taskId,instanceId:p.instanceId,userId:p.userId},{key:"terminal",kind:"task.finished",metadata:{status:o.status,code:o.error??null,steps:o.steps,visitedCount:o.visited.length},payloads:{outcome:o}});
 		await finishLoopRun(env, p.loopRunId, loopStopReason(o), o.reason ?? o.status, Date.now()).catch(() => undefined);
 		await finishWebExtractRun(env, p.taskId, {
 			status: o.status,

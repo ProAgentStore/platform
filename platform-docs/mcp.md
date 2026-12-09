@@ -155,7 +155,7 @@ Confirm before destructive actions.
 
 ## What `initialize` Answers
 
-- `serverInfo.version`: `0.1.236`
+- `serverInfo.version`: `0.1.237`
 
 That is the same value the published MCP-registry manifest (`server.json`) carries, and both
 are read from one constant — `MCP_SERVER_VERSION` in `workers/mcp/src/server-version.ts` —
@@ -238,6 +238,7 @@ Destructive or overwrite-style tools require an exact `confirm` value. By conven
 - `batch_write_agent_files`: `confirm: "batch_write_agent_files"`
 - `unregister_instance_runtime`: `confirm: "unregister_instance_runtime"`
 - `forget_runner_node`: `confirm: "forget_runner_node"`
+- `purge_web_extract_capture`: `confirm: "purge_web_extract_capture"`
 - `cancel_instance_task`: `confirm: "cancel_instance_task"`
 - `delete_instance_task`: `confirm: "delete_instance_task"`
 - `delete_connection`: `confirm: "delete_connection"`
@@ -337,7 +338,7 @@ The two published hints are **derived, not hand-maintained per tool**.
 `workers/mcp/src/tool-metadata.ts` classifies every tool `read` / `write` / `runtime` /
 `destructive` in one table, and `annotationsFor()` maps that classification onto the two
 hints. The classification is then derived **back out of the handlers** by `index.test.ts`,
-which drives all 447 tools under two different scope sets and reads the required scope out
+which drives all 452 tools under two different scope sets and reads the required scope out
 of each refusal — so a tool announced read-only that enforces a write gate fails the build
 rather than reaching a host. `conformance.test.ts` asserts the same thing against a real
 `tools/list` response.
@@ -582,7 +583,7 @@ More recipes, with real argument names, are in
 
 ## Tool Surface
 
-The server registers **447 tools**. 418 are always present. The remaining 29 are gated to
+The server registers **452 tools**. 423 are always present. The remaining 29 are gated to
 the console surfaces of the connected user's own subscribed agents, so the surface is
 per-connection:
 
@@ -893,3 +894,16 @@ The original download is bounded to 1MiB. Text pages contain at most 6,000 UTF-1
 (Retired in 0.1.236, #1772: `resume_application` now answers with a pointer to the Jobs app, where the owner answers a run's question as a decision. What follows describes the record those runs still keep.) For an ended blocked application with recorded questions, `resume_application` saved answers against the exact application/run/state version and returns `outcome: answers_saved`, `resumed: false`. It does not restart that run. The next separately authorized retry receives the latest saved answers; earlier corrections are superseded. Dry-run reads current state and distinguishes this save-only action from resuming a live paused run. Domain approval remains a live-pause action.
 
 Application results and progress retain structured `executionEvidence`: bounded native tool-request totals and non-dispatched requests, image payloads delivered to the acting engine, blocking and optional question counts, browser state and concurrent stop causes. Full native mode reports field/attachment totals as unmeasured, not zero completed fields. Neither native response success nor image delivery proves website acceptance or model understanding. CLI 0.4.222 adds this evidence and a run-bound current account-identity snapshot alongside historical tailoring sources.
+
+### Lookup diagnostics and optional capture
+
+Use `web_extract_diagnostics` to inspect one owned task's manifest, ordered steps and linked
+actual model/usage receipts. Follow `nextCursor` until `hasMore` is false; both steps and usage
+are paged, with explicit missing, redacted, capped, expired, purged and recording-gap states.
+`get_web_extract_capture` reads the default-off policy. `set_web_extract_capture` enables it only
+with the owner-accepted `web_extract_diagnostics_v1` disclosure; enable affects future tasks, while
+disable revokes further active-task writes. `web_extract_artifact` reads private sanitized payload
+chunks by task/digest. `purge_web_extract_capture` deletes that task's payloads with its exact
+confirmation. These are owner routes; app-grant credentials remain outcome-only. Payloads last
+seven days (2 MiB/task, 20 MiB/account), metadata fourteen; sanitization can make replay impossible.
+No read launches a browser/inference, and no hidden reasoning or credentials are captured.

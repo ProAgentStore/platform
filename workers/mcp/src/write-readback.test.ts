@@ -185,6 +185,8 @@ const CONTROL_ARGS: ReadonlySet<string> = new Set([
  * whether others existed, and this is what measures it.
  */
 const READBACK: Record<string, string | null> = {
+ "set_web_extract_capture.accept":"get_web_extract_capture", // The accepted disclosure revision is exposed by the owner configuration read.
+
 	// ── the ticket the issue is about ──
 	"create_instance_ticket.title": "instance_board",
 	"create_instance_ticket.description": "instance_board",

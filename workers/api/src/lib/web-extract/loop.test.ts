@@ -168,3 +168,17 @@ describe("web.extract stop and spend pool (#1754)", () => {
 		expect(h.acted).toHaveLength(1);
 	});
 });
+
+describe("lookup diagnostic observation (#1773)",()=>{
+ it("records schema retry, action failure and snapshots without changing model execution or retrying an observed action",async()=>{
+  const h=harness([{name:"navigate",arguments:{url:"https://example.com/synthetic"}},finish({},["https://example.com/synthetic"]),finish({title:"Synthetic",body:"Synthetic"},["https://example.com/synthetic"])]);
+  const observed:import("./diagnostic-contract.js").StepInput[]=[];h.deps.onEvidence=async i=>{observed.push(i);};
+  const out=await runWebExtract(h.deps,JOB,0);expect(out.status).toBe("completed");expect(h.acted).toHaveLength(1);
+  expect(observed.map(x=>x.kind)).toEqual(expect.arrayContaining(["action.dispatched","action.completed","snapshot.acquired","validation.rejected","validation.accepted"]));
+  expect(new Set(observed.map(x=>x.key)).size).toBe(observed.length);
+ });
+ it("diagnostic-write failure does not turn a valid lookup into a failed task",async()=>{
+  const h=harness([{name:"navigate",arguments:{url:"https://example.com/"}},finish({title:"Synthetic",body:"Synthetic"},["https://example.com/"])]);h.deps.onEvidence=async()=>{throw new Error("sink unavailable");};
+  expect((await runWebExtract(h.deps,JOB,0)).status).toBe("completed");
+ });
+});

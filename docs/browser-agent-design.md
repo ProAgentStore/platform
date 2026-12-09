@@ -327,3 +327,21 @@ task id). Results live in `web_extract_runs` and are deleted after seven days.
 **Known limits.** The network guard filters requests by hostname and resolved address at the moment of the request, so a
 DNS rebinding race is not closed; WebSocket connections are not intercepted by Playwright's request routing; the model
 is given page text snapshots, not screenshots.
+
+### Inspectable lookup diagnostics (#1773)
+
+`web_extract_diagnostics` reads a task's versioned manifest and append-stable ordered steps,
+with actual provider/model receipts linked to the existing usage ledger. Request hashes/sizes,
+platform prompt/tool schema hashes, frozen budgets, API/runner versions, validation/action outcomes
+and explicit recording gaps are metadata, not body copies. Steps also project to `task_action_log`.
+Owner reads do not launch a browser or inference; legacy tasks state `not_recorded`.
+
+`get_web_extract_capture` returns the owner-controlled disclosure and default-off policy.
+`set_web_extract_capture` enables new-task capture only with `accept: web_extract_diagnostics_v1`;
+disable revokes ongoing writes. `web_extract_artifact` separately reads sanitized private payloads
+in chunks; `purge_web_extract_capture` removes one task's payloads and fences future writes. See
+ADR 0004's narrow artifact extension: seven-day payload retention, fourteen-day manifest retention,
+2 MiB/task and 20 MiB/account atomic quotas, owner/instance/task isolation, explicit missing/expired/
+purged/capped/redacted coverage. Sanitized input may not be replayable. No hidden reasoning is stored.
+App-grant credentials cannot reach these owner routes. Authenticated app/grant attribution is kept
+separate from optional `X-FAS-Request-Id` / `X-FAS-Attempt-Id` correlation hints, which confer no trust.

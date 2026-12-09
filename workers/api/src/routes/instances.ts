@@ -1,3 +1,4 @@
+import { registerWebExtractDiagnosticRoutes } from "./instances-web-extract-diagnostics.js";
 import { ownerRuntimeNodes } from "../lib/owner-runtime-nodes.js";
 import { registerBrowserSettingsRoutes } from "./instances-browser-settings.js";
 import { registerWebsiteAccessRoutes } from "./instances-website-access.js";
@@ -1253,6 +1254,7 @@ registerRunnerAttachRoutes(instanceRoutes); // the remote `pags up --force`, for
 registerRunnerSetupRoutes(instanceRoutes); // the local coding runner setup checklist (#868)
 registerNativeRoutes(instanceRoutes); // the local_native machine preflight (#1057)
 registerBrowserSettingsRoutes(instanceRoutes);
+registerWebExtractDiagnosticRoutes(instanceRoutes);
 registerWebsiteAccessRoutes(instanceRoutes);
 registerBrowserModeRoutes(instanceRoutes);
 registerBrowserScreenshotsRoutes(instanceRoutes); // the owner's browser-screenshot switch (#1064)

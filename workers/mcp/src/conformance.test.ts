@@ -736,6 +736,7 @@ function sweepArgs(tool: WireTool): Record<string, unknown> {
 	const always = new Set(["agent_id", "instance_id"]);
 	const valueFor = (name: string, spec: Record<string, unknown>): unknown => {
 		if (name === "confirm") return tool.name;
+		if(spec.pattern === "^[a-f0-9]{64}$")return "a".repeat(64);
 		if (Array.isArray(spec.enum)) return spec.enum[0];
 		if (Array.isArray(spec.anyOf)) return valueFor(name, spec.anyOf[0] as Record<string, unknown>);
 		switch (spec.type) {

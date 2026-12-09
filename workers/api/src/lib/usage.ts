@@ -59,6 +59,7 @@ export interface UsageTokens {
 }
 
 interface RecordArgs extends UsageContext {
+	receiptId?: string;
 	userId: string | undefined;
 	provider: string;
 	model: string;
@@ -78,9 +79,9 @@ export async function recordUsage(
 	env: { DB: D1Database },
 	args: RecordArgs,
 	usage: UsageTokens | null | undefined,
-): Promise<void> {
+): Promise<string | null> {
 	try {
-		if (!args.userId || !usage) return;
+		if (!args.userId || !usage) return null;
 		const n = (v: unknown) => Math.max(0, Math.floor(Number(v) || 0));
 		const input = n(usage.input);
 		const output = n(usage.output);
@@ -88,17 +89,18 @@ export async function recordUsage(
 		const cacheWrite = n(usage.cacheWrite);
 		// A fully-cached call can legitimately have input 0 — dropping it would hide exactly the
 		// calls we most want to see, and undercount spend (a cache read is not free).
-		if (input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0) return;
+		if (input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0) return null;
 		const cost = estimateCostMicros(args.model, input, output, { read: cacheRead, write: cacheWrite, write1h: n(usage.cacheWrite1h) });
 		// #1040: what the call served (objective, phase), whether it asked for tools, and whether it was a
 		// retry — ids, closed labels and counts only, clipped, never prompt or reply text.
 		const label = (v: unknown) => (typeof v === "string" && v ? v.slice(0, 64) : null);
+		const id = args.receiptId ?? crypto.randomUUID();
 		await env.DB.prepare(
 			`INSERT INTO ai_usage (id, user_id, agent_id, instance_id, provider, model, kind, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros, payer, created_at, trace_id, source, phase, tool_calls, attempt)
 			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'byok-api', datetime('now'), ?13, ?14, ?15, ?16, ?17)`,
 		)
 			.bind(
-				crypto.randomUUID(),
+				id,
 				args.userId,
 				args.agentId ?? null,
 				args.instanceId ?? null,
@@ -117,8 +119,10 @@ export async function recordUsage(
 				Math.max(1, n(args.attempt) || 1),
 			)
 			.run();
+		return id;
 	} catch {
 		/* ledger is observability, never load-bearing */
+		return null;
 	}
 }
 

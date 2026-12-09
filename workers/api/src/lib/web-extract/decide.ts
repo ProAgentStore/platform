@@ -8,6 +8,7 @@
  * sentence are ours, constant, and outside every fence (F2): no caller text is ever interpolated
  * into them.
  */
+import type { AiCallObserver } from "../ai-call-observation.js";
 import { providerErrorKind } from "../provider-error-kind.js";
 import { runUserWorkersAi } from "../user-ai.js";
 import { clipMarked } from "../clip-marked.js";
@@ -20,7 +21,7 @@ import { toolCallToDecision, WEB_EXTRACT_TOOLS } from "./sandbox.js";
 const MAX_PAGE_CHARS = 40_000;
 const MAX_LOG = 30;
 /** Room for a `finish` carrying a whole result (the result itself is capped at 64 KB, about 16K tokens, by the loop). */
-const DECIDE_MAX_TOKENS = 8192;
+export const DECIDE_MAX_TOKENS = 8192;
 
 export const WEB_EXTRACT_SYSTEM_PROMPT = [
 	"You are a read-only web research agent. You look things up on the public web and return ONE structured result.",
@@ -64,6 +65,7 @@ export async function decideWebExtract(
 	userId: string,
 	p: Parameters<WebExtractDeps["decide"]>[0],
 	usageCtx: UsageContext,
+	observe?: AiCallObserver,
 ): ReturnType<WebExtractDeps["decide"]> {
 	let res: { tool_calls?: Array<{ name: string; arguments: Record<string, unknown> }>; usage?: { input: number; output: number } };
 	try {
@@ -75,7 +77,7 @@ export async function decideWebExtract(
 			tools: WEB_EXTRACT_TOOLS,
 			timeoutMs: 60_000,
 			maxTokens: DECIDE_MAX_TOKENS,
-		}, usageCtx)) as typeof res;
+		}, usageCtx, { observe })) as typeof res;
 	} catch (error) {
 		// Resolve INSIDE the Workflow step: an expected policy refusal must never trigger its retry.
 		if (providerErrorKind(error) === "content_filter") return { providerRefusal: "content_filter", decision: { kind: "refused", reason: "Provider content filter" } };

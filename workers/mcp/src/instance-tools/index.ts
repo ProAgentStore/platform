@@ -1,3 +1,4 @@
+import { registerWebExtractDiagnosticTools } from "./web-extract-diagnostics.js";
 // Instance-scoped MCP tools — split by group out of the old 2029-LOC monolith (#135), and
 // again out of `base.ts` when that grew to 1871 lines and 67 tools (#305). This thin index
 // just builds the shared ctx and registers each group; behaviour is identical (same tool
@@ -82,6 +83,7 @@ export function registerInstanceTools(
 	registerBrowserSettingsTools(server, ctx);
 	registerWebsiteAccessTools(server, ctx);
 	registerBrowserEvidenceTools(server, ctx);
+	registerWebExtractDiagnosticTools(server, ctx);
 	registerGmailScoutTools(server, ctx);
 	registerCoderBrainTools(server, ctx);
 	registerApplicationTools(server, ctx);

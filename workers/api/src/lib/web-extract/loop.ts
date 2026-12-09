@@ -14,6 +14,8 @@
  *    the pages the run actually opened. There is no free-text fallback: a run that cannot produce a
  *    valid result FAILS with a reason.
  */
+import { digest, type StepInput } from "./diagnostic-contract.js";
+import { traceUrl } from "../local-browser/contract.js";
 import type { BrowserAction } from "../browser-action.js";
 import { checkPublicWebUrl } from "../ssrf.js";
 import { WEB_EXTRACT_LIMITS, type WebExtractError } from "./constants.js";
@@ -45,6 +47,8 @@ export interface WebExtractDeps {
 	now(): number;
 	/** Called once per page the run lands on — the timeline's visited-URL record. */
 	onVisit(url: string): Promise<void>;
+	/** Optional observation only; errors cannot change browser/model execution. */
+	onEvidence?(input:StepInput):Promise<void>;
 }
 
 export interface WebExtractOutcome {
@@ -83,6 +87,7 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 	let steps = 0;
 
 	const out = (o: Omit<WebExtractOutcome, "steps" | "visited" | "sources"> & { sources?: string[] }): WebExtractOutcome => ({ sources: [], ...o, steps, visited: [...visited.values()] });
+	const evidence = async (kind:string, metadata:Record<string,unknown>={}, payloads?:Record<string,unknown>) => { try { await deps.onEvidence?.({key:`loop:${steps}:${kind}`,kind,metadata:{step:steps,...metadata},payloads}); } catch { /* observation only */ } };
 	const fail = (error: WebExtractError, reason: string) => out({ status: "failed", error, reason });
 	const noteVisit = async (url: string) => {
 		const key = normalizeSourceUrl(url);
@@ -95,13 +100,16 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 		if (await deps.stopRequested()) return out({ status: "cancelled", error: "cancelled", reason: "The lookup was stopped." });
 		steps++;
 
+		await evidence("decision.started");
 		const { decision, usage, budgetRefusal, providerRefusal } = await deps.decide({ job, log, page, feedback });
+		await evidence("decision.returned", {kind:decision.kind,providerRefusal:providerRefusal??null,budgetRefused:!!budgetRefusal});
 		if (providerRefusal === "content_filter") return fail("provider_content_filter", "The AI provider blocked this lookup under its content filtering policy. No result was extracted.");
 		if (budgetRefusal) return fail("budget_pool", budgetRefusal);
 		feedback = null;
 		tokens += (usage?.input ?? 0) + (usage?.output ?? 0);
 
 		if (decision.kind === "refused") {
+			await evidence("decision.refused", {}, {refusal:decision.reason});
 			log.push(`refused: ${decision.reason}`);
 			feedback = decision.reason;
 			continue;
@@ -110,6 +118,7 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 		if (decision.kind === "finish") {
 			if (decision.status === "blocked") return fail("blocked", decision.detail || "The lookup could not be completed.");
 			const problem = answerProblem(decision, job.schema, visited);
+			await evidence(problem?"validation.rejected":"validation.accepted",{code:problem?.error??null,retry:answerRetries},{...(problem?{validation:problem}:{})});
 			if (problem?.fatal) return fail(problem.fatal.error, problem.fatal.reason);
 			if (problem) {
 				if (answerRetries++ >= L.maxAnswerRetries) return fail(problem.error, problem.reason);
@@ -126,12 +135,16 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 
 		const refusal = actionRefusal(decision.action, page?.snapshot);
 		if (refusal) {
+			await evidence("action.refused", {}, {action:decision.action,refusal});
 			log.push(`refused: ${decision.label} — ${refusal}`);
 			feedback = refusal;
 			continue;
 		}
 
+		await evidence("action.dispatched",{action:decision.action.action},{action:decision.action});
+		const actionAt=deps.now();
 		const acted = await deps.act(decision.action);
+		await evidence(acted.error?"action.failed":"action.completed", {cancelled:!!acted.cancelled,durationMs:Math.max(0,deps.now()-actionAt)}, {receipt:acted});
 		if (acted.cancelled) return out({ status: "cancelled", error: "cancelled", reason: "The lookup was stopped." });
 		if (acted.error) {
 			log.push(`failed: ${decision.label} — ${acted.error}`);
@@ -146,7 +159,9 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 			if (!landed.ok) return fail("blocked", `The browser reached an address that is not allowed (${landed.reason}).`);
 			await noteVisit(acted.url);
 		}
+		const snapshotAt=deps.now();
 		page = await deps.snapshot();
+		await evidence("snapshot.acquired",{durationMs:Math.max(0,deps.now()-snapshotAt),url:traceUrl(page.url),snapshotDigest:await digest(page.snapshot),snapshotBytes:byteLength(page.snapshot),challenge:!!page.challenge,cancelled:!!page.cancelled},{snapshot:page});
 		if (page.cancelled) return out({ status: "cancelled", error: "cancelled", reason: "The lookup was stopped." });
 		if (page.url && page.url !== "about:blank") {
 			const landed = checkPublicWebUrl(page.url);

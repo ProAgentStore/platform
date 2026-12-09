@@ -152,10 +152,10 @@ src/
                           + 3 deprecated aliases of the run tools: start/check/stop_instance_loop (#1243, src/deprecated-alias.ts)
 ```
 
-**447 tool registrations** (`.tool(` in the files above): 21 in `index.ts`, 1 in
+**452 tool registrations** (`.tool(` in the files above): 21 in `index.ts`, 1 in
 `tools/server-info.ts`, 14 in
 `coding-tools.ts`, 2 in `coding-engine-tools.ts`, 2 in `coding-reauth-tools.ts` and 1 in `coding-retarget-tools.ts` — all nineteen behind the `groups.has("coding")` gate — 14 in
-`storage-tools.ts`, and 390 across `instance-tools/`. 418 are always registered; 29 are
+`storage-tools.ts`, and 395 across `instance-tools/`. 423 are always registered; 29 are
 surface-gated (apply=4, repo=3, coding=22).
 
 These counts add up to the headline: 21 + 1 + 14 + 2 + 2 + 1 + 15 + 380 = 437. They said 88 until #602, which made the paragraph sum to 132 — a total the
