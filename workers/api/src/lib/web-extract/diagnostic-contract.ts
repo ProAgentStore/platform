@@ -1,6 +1,7 @@
 /** #1773: metadata is not a transcript. Payloads live only in separately authorized artifacts. */
 import { redactSecrets } from "../redact.js";
 import { redactText, traceUrl } from "../local-browser/contract.js";
+import { clipMarked } from "../clip-marked.js";
 
 export const CAPTURE_DISCLOSURE = "web_extract_diagnostics_v1";
 export const DIAGNOSTIC_LIMITS = { payloadDays: 7, metadataDays: 14, taskBytes: 2 * 1024 * 1024, accountBytes: 20 * 1024 * 1024, pageSize: 25, chunkChars: 6000 } as const;
@@ -26,17 +27,26 @@ export type DiagnosticScope = { taskId: string; instanceId: string; userId: stri
 export type CapturePolicy = { enabled: boolean; generation: number };
 export type ArtifactRef = { kind: string; state: string; digest?: string; originalBytes: number; capturedBytes?: number; sanitized?: boolean; notReplayable: boolean; format: "json"; parseStatus: string };
 export type StepInput = { key: string; kind: string; at?: number; metadata?: Record<string, unknown>; payloads?: Record<string, unknown> };
+/** A bounded name inventory always carries its full count; shortened labels say exactly what was cut. */
+export function diagnosticNames(names:string[],limit=40,maxChars=100){
+ const values:string[]=[];let clipped=0;
+ for(const name of names){if(values.length===limit)break;if(name.length>maxChars)clipped++;values.push(clipMarked(name,maxChars));}
+ return {values,total:names.length,shown:values.length,omitted:names.length-values.length,clipped,truncated:names.length>values.length||clipped>0};
+}
 /** Metadata is internally selected measurements/closed codes; payload sanitization must not destroy a SHA or numeric token count. */
 export function sanitizeMetadata(v:unknown,key="",depth=0):unknown {
- if(depth>8)return null;
+ if(depth>8)return {state:"depth_omitted",limit:8};
  if(typeof v==="number")return Number.isFinite(v)?v:null;
  if(typeof v==="boolean"||v===null)return v;
  if(typeof v==="string"){
   if(/digest|hash/i.test(key)&&/^[a-f0-9]{64}$/.test(v))return v;
   return sanitizePayload(v);
  }
- if(Array.isArray(v))return v.slice(0,100).map(x=>sanitizeMetadata(x,key,depth+1));
- if(v&&typeof v==="object")return Object.fromEntries(Object.entries(v).slice(0,100).map(([k,x])=>[k,sanitizeMetadata(x,k,depth+1)]));
+ if(Array.isArray(v))return v.length>100?{state:"over_item_limit",kind:"array",total:v.length,limit:100,retained:0}:v.map(x=>sanitizeMetadata(x,key,depth+1));
+ if(v&&typeof v==="object"){
+  const entries=Object.entries(v);
+  return entries.length>100?{state:"over_item_limit",kind:"object",total:entries.length,limit:100,retained:0}:Object.fromEntries(entries.map(([k,x])=>[k,sanitizeMetadata(x,k,depth+1)]));
+ }
  return null;
 }
 

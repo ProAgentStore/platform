@@ -11,11 +11,13 @@ export async function diagnosticSummary(env:DiagnosticEnv,s:DiagnosticScope,usag
  if(!m&&!row)throw new HttpError(404,"Lookup task not found");
  const usageCount=await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_usage WHERE trace_id=?1 AND instance_id=?2 AND user_id=?3").bind(s.taskId,s.instanceId,s.userId).first<{n:number}>();
  const usage=await env.DB.prepare(`SELECT rowid AS seq,id,provider,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_micros,created_at FROM ai_usage WHERE trace_id=?1 AND instance_id=?2 AND user_id=?3 AND rowid>?4 ORDER BY rowid LIMIT 6`).bind(s.taskId,s.instanceId,s.userId,usageAfter?.seq??0).all<{seq:number;id:string;created_at:string;[key:string]:unknown}>();
- const usageRows=(usage.results??[]).slice(0,5),usageLast=usageRows.at(-1);
+ const usageRows=[...(usage.results??[])],usageHasMore=usageRows.length>5;
+ if(usageHasMore)usageRows.pop(); // The sixth row is a continuation sentinel, never an omitted ledger receipt.
+ const usageLast=usageRows.at(-1);
  const gap=await env.DB.prepare("SELECT COUNT(*) AS n FROM agent_events WHERE trace_id=?1 AND instance_id=?2 AND user_id=?3 AND event='web_extract.diagnostic_gap'").bind(s.taskId,s.instanceId,s.userId).first<{n:number}>();
  return {version:1,taskId:s.taskId,manifest:m&&m.metadata_until>now?sanitizeMetadata(parse(m.manifest)):null,
   coverage:{state:state(m,now),recordingGap:!!m?.recording_gap||!!gap?.n,metadataUntil:m?.metadata_until??null,payloadUntil:m?.payload_until??null,metadataDays:m?(m.metadata_until-m.created_at)/86400000:L.metadataDays,payloadDays:m?(m.payload_until-m.created_at)/86400000:L.payloadDays,nativeEvidence:"not_collected",usageCoverage:usageCount?.n?"observed_ledger_rows":"unavailable",legacy:!m},
-  capture:m?{enabledAtStart:!!m.capture_enabled,generation:m.generation,purged:!!m.purged}:null,usage:{rows:usageRows,costBasis:"list_price_estimate",total:usageCount?.n??0,count:usageRows.length,hasMore:(usage.results?.length??0)>5,after:usageLast?{seq:usageLast.seq}:usageAfter??null,limit:5}};
+  capture:m?{enabledAtStart:!!m.capture_enabled,generation:m.generation,purged:!!m.purged}:null,usage:{rows:usageRows,costBasis:"list_price_estimate",total:usageCount?.n??0,count:usageRows.length,hasMore:usageHasMore,after:usageLast?{seq:usageLast.seq}:usageAfter??null,limit:5}};
 }
 /** Measure a conservative full MCP result, including duplicated structured data and text escaping. */
 export function diagnosticEnvelopeBytes(value:unknown){return bytes(JSON.stringify({content:[{type:"text",text:JSON.stringify(value)}],structuredContent:value}));}
@@ -29,7 +31,7 @@ export async function readDiagnosticSteps(env:DiagnosticEnv,s:DiagnosticScope,cu
  const limit=Math.max(1,Math.min(L.pageSize,Math.floor(requested)||25));
  const rows=await env.DB.prepare("SELECT seq,event_key,at,kind,metadata,artifacts FROM web_extract_diagnostic_steps WHERE task_id=?1 AND seq>?2 AND ?3<=(SELECT metadata_until FROM web_extract_diagnostics WHERE task_id=?1) ORDER BY seq LIMIT ?4").bind(s.taskId,after,Date.now(),limit+1).all<{seq:number;event_key:string;at:number;kind:string;metadata:string;artifacts:string}>();
  const total=await env.DB.prepare("SELECT COUNT(*) AS n FROM web_extract_diagnostic_steps WHERE task_id=?1 AND ?2<=(SELECT metadata_until FROM web_extract_diagnostics WHERE task_id=?1)").bind(s.taskId,Date.now()).first<{n:number}>();
- const candidates=(rows.results??[]).slice(0,limit).map(r=>({seq:r.seq,key:r.event_key,at:r.at,kind:r.kind,metadata:sanitizeMetadata(parse(r.metadata)),artifacts:(parse(r.artifacts) as Record<string,unknown>[]??[]).map(a=>({...a,...(m&&(m.purged||m.payload_until<=Date.now())?{state:m.purged?"purged":"expired"}:{})})),metadataTruncated:false}));
+ const candidates=(rows.results??[]).slice(0,limit).map(r=>({seq:r.seq,key:r.event_key,at:r.at,kind:r.kind,metadata:sanitizeMetadata(parse(r.metadata)),artifacts:(parse(r.artifacts) as Record<string,unknown>[]??[]).map((a):Record<string,unknown>=>({...a,...(m&&(m.purged||m.payload_until<=Date.now())?{state:m.purged?"purged":"expired"}:{})})),metadataTruncated:false}));
  const steps:typeof candidates=[];
  const build=()=>{const stepMore=(rows.results??[]).some(r=>r.seq>(steps.at(-1)?.seq??after)),hasMore=stepMore||summary.usage.hasMore;
   const tail=btoa(JSON.stringify({taskId:s.taskId,after:steps.at(-1)?.seq??after,usageAfter:summary.usage.after}));

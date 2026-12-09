@@ -1,7 +1,7 @@
 import type { AiCallObserver } from "../ai-call-observation.js";
 import { WEB_EXTRACT_TOOL_NAMES } from "./sandbox.js";
 import type { Env } from "../../types.js";
-import { bytes, digest, type DiagnosticScope } from "./diagnostic-contract.js";
+import { bytes, digest, diagnosticNames, type DiagnosticScope } from "./diagnostic-contract.js";
 import { recordDiagnosticStep } from "./diagnostic-store.js";
 
 function generationSettings(request:unknown){
@@ -20,7 +20,7 @@ export function diagnosticModelObserver(env:Env,scope:DiagnosticScope,round:numb
   await recordDiagnosticStep(env,scope,{
    key:`model:${round}:${e.callId}:${e.phase}`,kind:`model.${e.phase}`,at:e.at,
    metadata:{round,callId:e.callId,provider:e.provider,model:e.model,durationMs:e.durationMs??null,code:e.code??null,usageId:e.usageId??null,usage:e.usage??null,
-    tools:calls.map(c=>({name:typeof c.name==="string"&&WEB_EXTRACT_TOOL_NAMES.some(n=>n===c.name)?c.name:"unknown",argumentKeys:c.arguments&&typeof c.arguments==="object"?Object.keys(c.arguments).slice(0,40).map(k=>k.slice(0,60)):[],argumentBytes:bytes(JSON.stringify(c.arguments??null))})),
+    tools:calls.map(c=>({name:typeof c.name==="string"&&WEB_EXTRACT_TOOL_NAMES.some(n=>n===c.name)?c.name:"unknown",argumentKeys:diagnosticNames(c.arguments&&typeof c.arguments==="object"?Object.keys(c.arguments):[],40,60),argumentBytes:bytes(JSON.stringify(c.arguments??null))})),
     ...(e.request?{settings:generationSettings(e.request),requestBytes:bytes(JSON.stringify(e.request)),requestDigest:await digest(JSON.stringify(e.request))}:{})},
    payloads:{...(e.request?{model_request:e.request}:{}),...(e.toolCalls?{tool_response:e.toolCalls}:{})}
   });

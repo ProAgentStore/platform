@@ -2,13 +2,14 @@ import { beforeEach, afterEach, describe, it, expect } from "vitest";
 import { realSchemaD1, type RealSchemaD1 } from "../d1-sqlite.js";
 import { captureArtifact, captureSettings, createDiagnosticManifest, recordDiagnosticStep, purgeDiagnosticArtifacts, setCaptureSettings, sweepDiagnosticArtifacts } from "./diagnostic-store.js";
 import { readDiagnosticSteps, readDiagnosticArtifact, diagnosticSummary, diagnosticEnvelopeBytes } from "./diagnostic-read.js";
-import { DIAGNOSTIC_LIMITS as L, sanitizePayload, digest, diagnosticAttribution } from "./diagnostic-contract.js";
+import { DIAGNOSTIC_LIMITS as L, sanitizePayload, digest, diagnosticAttribution, diagnosticNames } from "./diagnostic-contract.js";
+import { diagnosticModelObserver } from "./diagnostic-observer.js";
 import type { Env } from "../../types.js";
 import { readActionLog } from "../task-action-log.js";
 let d1:RealSchemaD1,env:Env;
 const s={userId:"u",instanceId:"i",taskId:"task_test"};
 beforeEach(()=>{
- d1=realSchemaD1();env={DB:d1.DB} as Env;
+ d1=realSchemaD1();env={DB:d1.DB} as unknown as Env;
  d1.exec(`INSERT INTO users(id,github_login) VALUES('u','u'),('other','other'); INSERT INTO agents(id,owner_id,slug,name,config) VALUES('a','u','a','A','{}'); INSERT INTO agent_instances(id,agent_id,user_id,status,config) VALUES('i','a','u','active','{}'),('i2','a','u','active','{}');
  INSERT INTO instance_runtime_tasks(id,instance_id,user_id,type,status,payload,created_at,updated_at) VALUES('task_test','i','u','web.extract','running','{}',datetime('now'),datetime('now'));`);
 });
@@ -16,6 +17,19 @@ afterEach(()=>d1.close());
 const make=async(enabled=false)=>{if(enabled)await setCaptureSettings(env,"i","u",true);return createDiagnosticManifest(env,s,{version:1,platformPromptDigest:await digest("prompt"),budgets:{maxTokens:300000}}, {instruction:"Synthetic original",schema:{type:"object"}});};
 
 describe("private lookup diagnostics (#1773)",()=>{
+ it("marks bounded capability and tool-key inventories with counts and visible label cuts",async()=>{
+  const names=["long".repeat(40),...Array.from({length:44},(_,n)=>`capability_${n}`)];
+  const inventory=diagnosticNames(names);expect(inventory).toMatchObject({total:45,shown:40,omitted:5,clipped:1,truncated:true});expect(inventory.values[0]).toContain("[cut: showing the first 100 of 160 characters]");
+  await createDiagnosticManifest(env,s,{runnerCapabilities:inventory},{});
+  await diagnosticModelObserver(env,s,1)({phase:"completed",callId:"synthetic",at:Date.now(),provider:"synthetic",model:"synthetic",toolCalls:[{name:"unknown",arguments:Object.fromEntries(names.map(k=>[k,true]))}]});
+  const read=await readDiagnosticSteps(env,s);expect(read.manifest).toMatchObject({runnerCapabilities:{total:45,omitted:5,clipped:1}});
+  expect(read.steps.find(x=>x.kind==="model.completed")?.metadata).toMatchObject({tools:[{argumentKeys:{total:45,shown:40,omitted:5,clipped:1}}]});
+  expect(JSON.stringify(read.steps)).toContain("[cut: showing the first 60 of 160 characters]");
+ });
+ it("refuses oversized metadata containers with explicit evidence counts rather than silent prefixes",async()=>{
+  await make();await recordDiagnosticStep(env,s,{key:"bounded",kind:"snapshot.acquired",metadata:{array:Array.from({length:101},(_,n)=>n),object:Object.fromEntries(Array.from({length:102},(_,n)=>[`k${n}`,n]))}});
+  const read=await readDiagnosticSteps(env,s);expect(read.steps.find(x=>x.key==="bounded")?.metadata).toEqual({array:{state:"over_item_limit",kind:"array",total:101,limit:100,retained:0},object:{state:"over_item_limit",kind:"object",total:102,limit:100,retained:0}});
+ });
  it("defaults off, preserves manifest/hash/measurements, and projects steps once without payload bodies",async()=>{
   expect(await captureSettings(env,"i","u")).toMatchObject({enabled:false,generation:0});await make();
   await recordDiagnosticStep(env,s,{key:"same",kind:"action.completed",metadata:{code:"ok"},payloads:{page:"Synthetic words"}});
@@ -29,7 +43,7 @@ describe("private lookup diagnostics (#1773)",()=>{
  it("retains original sanitized input independently of later source changes, dedupes bytes and pages artifact text",async()=>{
   await make(true);const raw={text:"synthetic words ".repeat(1000),password:"never retain",url:"https://user:pass@example.test/page?token=private#secret"};
   const a=await captureArtifact(env,s,"snapshot",raw),b=await captureArtifact(env,s,"snapshot",raw);expect(a.digest).toBe(b.digest);expect(a.state).toBe("redacted");
-  expect(d1.sqlite.prepare("SELECT count(*) AS n FROM web_extract_diagnostic_artifacts WHERE digest=?").get(a.digest)).toMatchObject({n:1});
+  expect(d1.sqlite.prepare("SELECT count(*) AS n FROM web_extract_diagnostic_artifacts WHERE digest=?").get(a.digest!)).toMatchObject({n:1});
   let text="",off=0;for(;;){const part=await readDiagnosticArtifact(env,s,a.digest!,off);text+=part.content;if(!part.hasMore)break;off=part.nextOffset!;}
   expect(text).not.toContain("never retain");expect(text).not.toContain("user:pass");expect(text).not.toContain("token=private");expect(JSON.parse(text)).toMatchObject({url:"https://example.test/page"});
   const steps=await readDiagnosticSteps(env,s);const job=steps.steps[0].artifacts[0];expect((await readDiagnosticArtifact(env,s,job.digest as string)).content).toContain("Synthetic original");

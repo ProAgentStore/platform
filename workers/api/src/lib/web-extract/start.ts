@@ -15,7 +15,7 @@
  * only acceptable because of the sandbox (`sandbox.ts`, and the runner's own copy of it).
  */
 import { createDiagnosticManifest, markRecordingGap } from "./diagnostic-store.js";
-import { digest, diagnosticAttribution } from "./diagnostic-contract.js";
+import { digest, diagnosticAttribution, diagnosticNames } from "./diagnostic-contract.js";
 import { WEB_EXTRACT_SYSTEM_PROMPT } from "./decide.js";
 import { WEB_EXTRACT_TOOLS } from "./sandbox.js";
 import { HttpError } from "../auth.js";
@@ -109,7 +109,7 @@ export async function startWebExtract(env: Env, instanceId: string, userId: stri
 		const made = await createLoopRun(env, { runId: loopRunId, userId, instanceId, objective: "Web lookup", maxIterations: WEB_EXTRACT_LIMITS.maxSteps, budgetId, startedAt: Date.now() });
 		if (!made) throw new HttpError(500, "The lookup could not be started.");
 		try {
-		 await createDiagnosticManifest(env,{taskId,instanceId,userId},{version:1,workflowId:taskId,loopRunId,budgetId,apiBuild:env.API_BUILD??"unknown",runnerVersion:runtime.runner_version??null,runnerCapabilities:Array.isArray(capabilities)?capabilities.filter(x=>typeof x==="string").slice(0,40).map(x=>String(x).slice(0,100)):[],budgets:WEB_EXTRACT_LIMITS,platformPromptDigest:await digest(WEB_EXTRACT_SYSTEM_PROMPT),toolSchemaDigest:await digest(JSON.stringify(WEB_EXTRACT_TOOLS)),attribution:diagnosticAttribution(attribution),nativeEvidence:"not_collected"},job);
+		 await createDiagnosticManifest(env,{taskId,instanceId,userId},{version:1,workflowId:taskId,loopRunId,budgetId,apiBuild:env.API_BUILD??"unknown",runnerVersion:runtime.runner_version??null,runnerCapabilities:diagnosticNames(Array.isArray(capabilities)?capabilities.filter((x):x is string=>typeof x==="string"):[]),budgets:WEB_EXTRACT_LIMITS,platformPromptDigest:await digest(WEB_EXTRACT_SYSTEM_PROMPT),toolSchemaDigest:await digest(JSON.stringify(WEB_EXTRACT_TOOLS)),attribution:diagnosticAttribution(attribution),nativeEvidence:"not_collected"},job);
 		} catch {
 		 await markRecordingGap(env,{taskId,instanceId,userId});
 		 await logEvent(env,{source:"web-extract",event:"web_extract.diagnostic_gap",level:"warn",message:"Lookup diagnostic manifest could not be retained",userId,instanceId,traceId:taskId}).catch(()=>undefined);
