@@ -26,7 +26,7 @@ async function rowsFor(env: Pick<Env, "DB">, scope: Scope): Promise<DocumentRow[
 function reference(instanceId: string, row: DocumentRow): CloudArtifactReference {
 	return { instanceId, fileId: row.file_id, name: row.name, version: row.version, sha256: row.sha256, bytes: row.bytes };
 }
-async function validatedDocuments(raw: unknown): Promise<PortableDocument[]> {
+export async function validatedDocuments(raw: unknown): Promise<PortableDocument[]> {
 	if (!Array.isArray(raw) || raw.length < 3 || raw.length > 4) throw new InvalidCloudDocuments("The prepared document set is incomplete.");
 	const out: PortableDocument[] = [];
 	for (const value of raw) {

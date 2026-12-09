@@ -20,6 +20,9 @@ import { unfenceUntrusted } from "./untrusted-fence.js";
 export const JOBS_MCP_URL = "https://mcp.proappstore.online/mcp/apps/jobs";
 export const CV_MCP_URL = "https://mcp.proappstore.online/mcp/apps/cv";
 
+/** The owner's page for one application in the Jobs app (#1770): the record of it, which the console links to instead of holding a copy. */
+export const jobsApplicationUrl = (applicationId: string) => `https://jobs.proappstore.online/#/applications/${encodeURIComponent(applicationId)}`;
+
 type Who = { userId: string; instanceId: string };
 /** `data` is the tool's payload when it returned JSON (a query tool's rows), else undefined. */
 export type JobsCallResult = { ok: true; data?: unknown } | { ok: false; reason: "no_grant" | "not_connected" | "ambiguous" | "pinned_account_gone" | "failed"; detail: string };

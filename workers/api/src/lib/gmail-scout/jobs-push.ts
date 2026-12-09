@@ -13,8 +13,9 @@
  * is simply sent again the next time this runs. Jobs also dedupes on `source_url`. Nothing here throws — a
  * Jobs problem must never fail a scan, a verification or a triage.
  *
- * Jobs holds postings only (#1769, cv#6): the owner's triage `decision` and the PAGS lead id (`external_id`)
- * are personal application state, which belongs to the CV app, so neither is ever sent.
+ * Postings go through `submit_leads` / `publish_lead` only (#1769): the owner's triage `decision` and the PAGS lead id
+ * (`external_id`) are never sent there. The owner's APPLICATION for a posting is a different Jobs record, created by
+ * `jobs-applications.ts` (#1770).
  */
 import type { Env } from "../../types.js";
 import { callJobsTool } from "../jobs-app.js";
@@ -23,12 +24,13 @@ import { gateLocation } from "../local-apply/submission-gate.js";
 import type { JobsPushOutcome } from "./receipts.js";
 import { logEvent } from "../events.js";
 import { clipMarked } from "../clip-marked.js";
+import { syncScoutApplications } from "./jobs-applications.js";
 
 export const JOBS_PUSH_BATCH = 50;
 /** Leads whose tracked values are brought up to date per pass: the rest wait for the next one, so a backlog is never one long request. */
 export const JOBS_UPDATE_BUDGET = 25;
 /** Leads in these states are the owner's or the verifier's "no": never first-sent (one Jobs already holds is still updated). Awaiting ones are sent once verified. */
-const NOT_PUSHED_STATUSES = new Set(["awaiting_browser_verification", "skipped", "archived", "unverifiable", "blocked"]);
+export const NOT_PUSHED_STATUSES = new Set(["awaiting_browser_verification", "skipped", "archived", "unverifiable", "blocked"]);
 
 export interface JobsLead {
 	source_url: string;
@@ -101,7 +103,7 @@ export function toJobsLead(data: Record<string, unknown>, now = Date.now()): Job
 }
 
 type LeadRecord = { id?: string; data?: Record<string, unknown> };
-const stamp = (env: Env, instanceId: string, id: string, data: Record<string, unknown>) =>
+export const stamp = (env: Env, instanceId: string, id: string, data: Record<string, unknown>) =>
 	env.AGENT.get(env.AGENT.idFromName(instanceId))
 		.fetch(new Request(`https://agent/collections/job_leads/records/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data }) }))
 		.catch(() => undefined);
@@ -122,7 +124,7 @@ function firstRow(data: unknown): Record<string, unknown> | null {
 	return Array.isArray(data) && record(data[0]).id ? record(data[0]) : null;
 }
 
-const failed = (env: Env, userId: string, instanceId: string, event: string, message: string) => logEvent(env, { source: "jobs-push", event, level: "warn", userId, instanceId, message }).catch(() => undefined);
+export const failed = (env: Env, userId: string, instanceId: string, event: string, message: string) => logEvent(env, { source: "jobs-push", event, level: "warn", userId, instanceId, message }).catch(() => undefined);
 
 /** Publish the original posting a verification found behind a board ad (#1607). Returns whether to stamp `jobs_published_at`. */
 async function publishOriginal(env: Env, who: { userId: string; instanceId: string }, lead: JobsLead, data: Record<string, unknown>): Promise<boolean> {
@@ -210,6 +212,8 @@ export async function pushScoutLeadsToJobs(env: Env, instanceId: string, userId:
 				if (await publishOriginal(env, who, lead, r.data)) await stamp(env, instanceId, r.id, { jobs_published_at: Date.now() });
 			}
 		}
+		// #1770: each kept lead also becomes an application in Jobs (status new); the Scout's own collection is only a capped de-dupe cache.
+		if (granted) await syncScoutApplications(env, who, records, !onlyLeadId, { toJobsLead: (d) => toJobsLead(d), stamp, failed, notPushed: NOT_PUSHED_STATUSES });
 		return { sent, failed: reason ? pending.length - sent : 0, reason };
 	} catch (e) {
 		await failed(env, userId, instanceId, "submit_leads_failed", e instanceof Error ? e.message : String(e));

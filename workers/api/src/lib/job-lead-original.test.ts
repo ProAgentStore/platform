@@ -30,6 +30,8 @@ vi.mock("./jobs-app.js", () => ({
 	callJobsTool: async (_e: unknown, _w: unknown, tool: string, args: Record<string, unknown>) => {
 		jobs.calls.push({ tool, args });
 		if (jobs.fail) return { ok: false, reason: "failed", detail: "Jobs is down" };
+		if (tool === "find_my_application") return { ok: true, data: [{ applied: 0, matches: "[]", on_site: "[]" }] };
+		if (tool === "upsert_application") return { ok: true, data: [{ id: "app-1", status: "new", version: 1 }] };
 		return tool === "get_my_lead_by_url" ? { ok: true, data: [{ id: "jl-1", status: jobs.leadStatus }] } : { ok: true };
 	},
 }));

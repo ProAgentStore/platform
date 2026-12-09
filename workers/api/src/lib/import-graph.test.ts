@@ -89,6 +89,8 @@ const EXPECTED_DEFERRED = new Set([
 	// #956: the Application Tailor is started by a trigger/connection action and emits its own
 	// materials_ready through the pump; triggers.ts defers the import.
 	"lib/local-artifact/tailor.ts",
+	// #1770: the Tailor's Jobs-queue tick is the same trigger action; it reuses the Tailor's runner helpers and triggers.ts defers it.
+	"lib/application-pipeline/jobs-tailor.ts",
 	// #957: the Application Runner is started by a connection action, the same way.
 	"lib/local-apply/apply.ts",
 	// #978: the board card is written BY the two apply domains and reads the permitted actions FROM

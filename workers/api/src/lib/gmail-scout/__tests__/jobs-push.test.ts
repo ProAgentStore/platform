@@ -19,6 +19,8 @@ vi.mock("../../jobs-app.js", () => ({
 let d1: RealSchemaD1;
 let env: Env;
 let leads: Array<{ id: string; data: Record<string, unknown> }>;
+/** The postings push; the application sync (#1770) is covered in jobs-applications.test.ts. */
+const postingCalls = () => calls.filter((c) => c.tool !== "find_my_application" && c.tool !== "upsert_application");
 const msg = (id: string, subject: string, text: string): GmailMessage =>
 	({ id, threadId: `t-${id}`, from: "Acme Careers <careers@acme.example>", to: GMAIL_SCOUT_PINNED_EMAIL, cc: "", subject, date: new Date().toUTCString(), messageId: "", references: "", snippet: "", text, attachments: [] }) as unknown as GmailMessage;
 const mailbox = (messages: GmailMessage[]): GmailScoutMailboxFactory => async () => ({ list: async () => messages.map((m) => ({ id: m.id })), read: async (id) => messages.find((m) => m.id === id) as GmailMessage });
@@ -66,7 +68,7 @@ afterEach(() => d1.close());
 describe("Scout leads pushed to Jobs", () => {
 	it("a scan with a new lead sends one submit_leads batch with the mapped fields", async () => {
 		await scan([JOB]);
-		expect(calls).toHaveLength(1);
+		expect(postingCalls()).toHaveLength(1);
 		expect(calls[0]).toMatchObject({ tool: "submit_leads", instanceId: "scout" });
 		const sent = JSON.parse(calls[0].args.leads as string);
 		expect(sent).toHaveLength(1);
@@ -78,7 +80,7 @@ describe("Scout leads pushed to Jobs", () => {
 	it("an already-pushed lead is not sent again", async () => {
 		await scan([JOB]);
 		await scan([]);
-		expect(calls).toHaveLength(1);
+		expect(postingCalls()).toHaveLength(1);
 	});
 
 	it("a Jobs error does not fail the scan, and the lead is retried on the next one", async () => {
@@ -88,7 +90,7 @@ describe("Scout leads pushed to Jobs", () => {
 		expect(leads[0].data.jobs_pushed_at).toBeUndefined();
 		outcome = { ok: true };
 		await scan([]);
-		expect(calls).toHaveLength(2);
+		expect(postingCalls()).toHaveLength(2);
 		expect(leads[0].data.jobs_pushed_at).toBeTypeOf("number");
 	});
 

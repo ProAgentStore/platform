@@ -18,6 +18,7 @@ import { JOBS_MCP_URL, jobsAccountProblem } from "../jobs-app.js";
 import { listGmailScoutReceipts, utcIso as iso } from "../gmail-scout/receipts.js";
 import { gmailLeadIntakeRejection, readGmailScoutLeadRecords } from "../gmail-scout/scan.js";
 import { type FinderFact, finderFacts, finderProblems } from "../original-finder/health.js";
+import { jobsPipelineProblems } from "../application-pipeline/jobs-tailor.js";
 
 export { GMAIL_SCOUT_SCAN_INTERVAL_MS };
 /** A source silent for longer than two scheduled scans is stale. */
@@ -38,6 +39,7 @@ export type PipelineProblemCode =
 	| "source_junk_leads"
 	| "cv_sync_failing"
 	| "jobs_not_connected"
+	| "jobs_pipeline_paused"
 	| "engine_quota_exhausted"
 	| "finder_edge_disabled"
 	| "finder_edge_dead_letters"
@@ -113,6 +115,13 @@ export interface EngineQuotaFact {
 	detail: string | null;
 }
 
+/** A Tailor whose Jobs-queue pipeline is paused (#1770): a missing grant, or the Jobs or CV app unavailable. It never falls back to PAGS state. */
+export interface JobsPipelineFact {
+	instanceId: string;
+	problem: string;
+	detail: string;
+}
+
 export interface SourceFact {
 	instanceId: string;
 	runtime: string | null;
@@ -126,7 +135,7 @@ export interface SourceFact {
 }
 
 /** Pure: the facts in, every problem out. */
-export function pipelineHealthFrom(input: { pipeline: { scouts: string[]; tailors: string[]; runners: string[] }; edges: EdgeFact[]; sources: SourceFact[]; now: number; cvSync?: CvSyncFact[]; jobsConnection?: JobsConnectionFact[]; finders?: FinderFact[]; engineQuota?: EngineQuotaFact[] }): PipelineHealth {
+export function pipelineHealthFrom(input: { pipeline: { scouts: string[]; tailors: string[]; runners: string[] }; edges: EdgeFact[]; sources: SourceFact[]; now: number; cvSync?: CvSyncFact[]; jobsConnection?: JobsConnectionFact[]; jobsPipeline?: JobsPipelineFact[]; finders?: FinderFact[]; engineQuota?: EngineQuotaFact[] }): PipelineHealth {
 	const problems: PipelineProblem[] = finderProblems(input.finders ?? [], input.now);
 	for (const e of input.edges) {
 		if (!e.enabled) problems.push({ code: "edge_disabled", connectionId: e.id, message: `The ${e.eventType === "job.application.materials_ready" ? "Tailor → Runner" : "Scout → Tailor"} connection ${e.id} is disabled, so nothing moves along it until it is re-enabled.` });
@@ -139,6 +148,9 @@ export function pipelineHealthFrom(input: { pipeline: { scouts: string[]; tailor
 	}
 	for (const j of input.jobsConnection ?? []) {
 		problems.push({ code: "jobs_not_connected", instanceId: j.instanceId, link: instanceMcpConnectionLink(j.instanceId, JOBS_MCP_URL), message: `${j.role} ${j.instanceId} has a Jobs grant but cannot reach the Jobs app (${j.reason.replace(/_/g, " ")}), so nothing is sent to it. Connect jobs.proappstore.online in Permissions & Connections → MCP connections.` });
+	}
+	for (const j of input.jobsPipeline ?? []) {
+		problems.push({ code: "jobs_pipeline_paused", instanceId: j.instanceId, link: instanceMcpConnectionLink(j.instanceId, JOBS_MCP_URL), message: `Tailor ${j.instanceId} is paused (${j.problem.replace(/_/g, " ")}): ${j.detail} Nothing is taken from the Jobs queue until this is fixed, and PAGS holds no application state to fall back on.` });
 	}
 	for (const q of input.engineQuota ?? []) {
 		problems.push({ code: "engine_quota_exhausted", instanceId: q.instanceId, message: `Scout ${q.instanceId}: ${q.waiting} lead${q.waiting === 1 ? " waits" : "s wait"} for browser verification because its engine is out of quota. ${q.detail ?? "Switch the engine in Settings → Agent (Research), or wait for the reset."}` });
@@ -214,7 +226,7 @@ export async function pipelineHealth(env: Env, uid: string, pipeline: { scouts: 
 			}),
 		)
 	).filter((f): f is EngineQuotaFact => !!f);
-	return pipelineHealthFrom({ pipeline, edges, sources, now, cvSync, jobsConnection, engineQuota, finders: await finderFacts(env, uid, pipeline.scouts, now).catch(() => []) });
+	return pipelineHealthFrom({ pipeline, edges, sources, now, cvSync, jobsConnection, jobsPipeline: await jobsPipelineProblems(env, uid), engineQuota, finders: await finderFacts(env, uid, pipeline.scouts, now).catch(() => []) });
 }
 
 /**
