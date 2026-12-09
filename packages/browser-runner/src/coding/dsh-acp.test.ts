@@ -3,7 +3,7 @@
  * No dsh binary, no network, no DeepSeek account, no real credential: the key below is a made-up string. This proves the adapter's own lifecycle,
  * isolation and credential boundary; it says nothing about how a real dsh release behaves (a real BYOK smoke is pending).
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,14 +55,14 @@ afterEach(() => {
 	rmSync(work, { recursive: true, force: true });
 });
 
-function launch(extraArgs: string[] = []): DshLaunch {
-	const l = buildDshLaunch({ workDir: work, runRoot: root, apiKey: KEY, parentEnv: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...POISON } });
-	writeDshLaunchFiles(l, root);
+function launch(extraArgs: string[] = [], runRoot = root): DshLaunch {
+	const l = buildDshLaunch({ workDir: work, runRoot, apiKey: KEY, parentEnv: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...POISON } });
+	writeDshLaunchFiles(l, runRoot);
 	return { ...l, command: process.execPath, args: [FAKE, ...extraArgs] }; // the real builder's args are asserted separately; here the synthetic agent stands in for dsh
 }
-function newRun(opts: { permission?: PermissionPolicy; args?: string[]; cancelGraceMs?: number } = {}) {
+function newRun(opts: { permission?: PermissionPolicy; args?: string[]; cancelGraceMs?: number; runRoot?: string } = {}) {
 	const events: NormalizedEngineEvent[] = [];
-	const run = new DshAcpRun({ launch: launch(opts.args), apiKey: KEY, onEvent: (e) => events.push(e), permission: opts.permission, cancelGraceMs: opts.cancelGraceMs ?? 400 });
+	const run = new DshAcpRun({ launch: launch(opts.args, opts.runRoot), apiKey: KEY, onEvent: (e) => events.push(e), permission: opts.permission, cancelGraceMs: opts.cancelGraceMs ?? 400 });
 	return { run, events };
 }
 const kinds = (ev: NormalizedEngineEvent[]) => ev.map((e) => e.kind);
@@ -106,9 +106,11 @@ describe("configuration isolation", () => {
 		expect(readFileSync(l.files[0].path, "utf-8")).toBe(DSH_RUN_PATCH);
 	});
 
-	it("the child process really sees only that: its own homes, a cwd that is not the repo, and no repo .env", async () => {
+	it.each([false, true])("the child process sees only its own homes, isolated cwd and no repo .env (directory alias: %s)", async (aliased) => {
 		writeFileSync(join(work, ".env"), "DEEPSEEK_API_KEY=repo-controlled-key\n");
-		const { run } = newRun();
+		const runRoot = aliased ? join(work, "run-root-alias") : root;
+		if (aliased) symlinkSync(root, runRoot, process.platform === "win32" ? "junction" : "dir");
+		const { run } = newRun({ runRoot });
 		await run.start();
 		const diag = join(root, "diag.json");
 		await run.prompt(`report:${diag}`);
@@ -116,9 +118,12 @@ describe("configuration isolation", () => {
 		const seen = JSON.parse(readFileSync(diag, "utf-8")) as { cwd: string; env: Record<string, string> };
 		expect(seen.env.DEEPSEEK_API_KEY).toBe(KEY);
 		for (const bad of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "XAI_API_KEY", "DSH_TELEMETRY_OTLP_URL"]) expect(seen.env[bad]).toBeUndefined();
-		expect(seen.env.DSH_HOME).toBe(join(root, "dsh-home"));
-		expect(seen.env.HOME).toBe(join(root, "home"));
-		expect(seen.cwd.toLowerCase()).toBe(join(root, "cwd").toLowerCase());
+		expect(seen.env.DSH_HOME).toBe(join(runRoot, "dsh-home"));
+		expect(seen.env.HOME).toBe(join(runRoot, "home"));
+		// process.cwd() resolves OS aliases (/var -> /private/var on macOS),
+		// while the deliberately isolated environment retains the supplied spelling.
+		expect(realpathSync(seen.cwd)).toBe(realpathSync(join(runRoot, "cwd")));
+		expect(realpathSync(seen.cwd)).not.toBe(realpathSync(work));
 		expect(existsSync(join(seen.cwd, ".env"))).toBe(false); // a repo's .env is not a credential layer
 	});
 });
