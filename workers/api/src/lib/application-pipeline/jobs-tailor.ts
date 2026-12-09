@@ -18,7 +18,7 @@
  * Nothing in the sync throws: a Jobs problem must not fail the Worker's sweep.
  */
 import type { Env } from "../../types.js";
-import { appAccountProblem, callAppTool, CV_MCP_URL, JOBS_MCP_URL, jobsApplicationUrl, type JobsCallResult } from "../jobs-app.js";
+import { appAccountProblem, appRows, callAppTool, CV_MCP_URL, JOBS_MCP_URL, jobsApplicationUrl, type JobsCallResult } from "../jobs-app.js";
 import { hasMcpConsent, normalizeMcpEndpoint } from "../mcp-consent.js";
 import { capabilitiesForInstance } from "../agent-capabilities.js";
 import { readInstanceConfigPair } from "../instance-config.js";
@@ -45,8 +45,8 @@ export type Who = { userId: string; instanceId: string };
 export type Rec = Record<string, unknown>;
 export const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 export const rec = (v: unknown): Rec => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {});
-/** The rows of a Jobs or CV query/batch answer: the MCP server answers a JSON array of rows, "No results found." for none. */
-export const rowsOf = (data: unknown): Rec[] => (Array.isArray(data) ? data.map(rec) : []);
+/** The rows of a Jobs or CV query or batch answer (see appRows). */
+export const rowsOf = (data: unknown): Rec[] => appRows(data);
 export const callRows = (r: JobsCallResult): Rec[] => (r.ok ? rowsOf(r.data) : []);
 
 /** The tools the Tailor's pipeline needs, and the endpoint each is granted on. */

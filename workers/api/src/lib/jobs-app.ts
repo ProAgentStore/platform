@@ -66,4 +66,21 @@ export async function callAppTool(env: Env, who: Who, url: string, tool: string,
 }
 
 /** Call one Jobs tool as `instanceId`'s owner. Needs a grant for `tool` on {@link JOBS_MCP_URL} on that instance. */
+/**
+ * The rows of a Jobs or CV action's answer. A single-statement action answers a JSON array of rows
+ * ("No results found." for none); a batch action answers `{results: [{rows, meta}, ...]}`, whose
+ * last statement with rows is the answer (the closing SELECT).
+ */
+export function appRows(data: unknown): Record<string, unknown>[] {
+	const asRec = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+	if (Array.isArray(data)) return data.map(asRec);
+	const results = asRec(data).results;
+	if (!Array.isArray(results)) return [];
+	for (let i = results.length - 1; i >= 0; i--) {
+		const rows = asRec(results[i]).rows;
+		if (Array.isArray(rows) && rows.length) return rows.map(asRec);
+	}
+	return [];
+}
+
 export const callJobsTool = (env: Env, who: Who, tool: string, args: Record<string, unknown>) => callAppTool(env, who, JOBS_MCP_URL, tool, args);

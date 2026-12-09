@@ -6,7 +6,8 @@ import type { Env } from "../../types.js";
 const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
 let granted = true;
 let responses: Record<string, unknown> = {};
-vi.mock("../jobs-app.js", () => ({
+vi.mock("../jobs-app.js", async (importOriginal) => ({
+	appRows: (await importOriginal<typeof import("../jobs-app.js")>()).appRows,
 	CV_MCP_URL: "https://mcp.proappstore.online/mcp/apps/cv",
 	callAppTool: async (_env: unknown, _who: unknown, _url: string, tool: string, args: Record<string, unknown>) => {
 		calls.push({ tool, args });

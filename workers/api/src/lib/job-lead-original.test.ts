@@ -26,7 +26,8 @@ vi.mock("./local-browser/store.js", async (importOriginal) => ({
 	getLocalBrowserRun: async (_e: unknown, _i: string, _u: string, id: string) => runs.get(id) ?? null,
 }));
 vi.mock("../routes/push.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../routes/push.js")>()), notifyUser: async () => undefined }));
-vi.mock("./jobs-app.js", () => ({
+vi.mock("./jobs-app.js", async (importOriginal) => ({
+	appRows: (await importOriginal<typeof import("./jobs-app.js")>()).appRows,
 	callJobsTool: async (_e: unknown, _w: unknown, tool: string, args: Record<string, unknown>) => {
 		jobs.calls.push({ tool, args });
 		if (jobs.fail) return { ok: false, reason: "failed", detail: "Jobs is down" };

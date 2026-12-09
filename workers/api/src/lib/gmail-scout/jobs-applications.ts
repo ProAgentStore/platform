@@ -12,7 +12,7 @@
  * Nothing here throws, and a missing grant or a Jobs outage leaves the leads for the next pass.
  */
 import type { Env } from "../../types.js";
-import { callJobsTool } from "../jobs-app.js";
+import { appRows, callJobsTool } from "../jobs-app.js";
 
 export const SCOUT_AGENT_LABEL = "pags-scout";
 /** Mirrored leads kept in the Scout's collection as a de-dupe cache; the rest are deleted. */
@@ -87,7 +87,7 @@ export async function syncScoutApplications(env: Env, who: { userId: string; ins
 				if (found.reason === "failed") await h.failed(env, who.userId, who.instanceId, "find_my_application_failed", found.detail);
 				continue;
 			}
-			const row = Array.isArray(found.data) ? record(found.data[0]) : null;
+			const row = appRows(found.data)[0] ?? null;
 			const [existing] = matchedIds(row);
 			let id = existing ?? "";
 			if (!id && Number(row?.applied) === 1) id = "applied"; // applied on the site already: no second application
@@ -98,7 +98,7 @@ export async function syncScoutApplications(env: Env, who: { userId: string; ins
 					if (out.reason === "failed") await h.failed(env, who.userId, who.instanceId, "upsert_application_failed", out.detail);
 					continue;
 				}
-				id = text(record(Array.isArray(out.data) ? out.data[0] : null).id);
+				id = text(appRows(out.data)[0]?.id);
 				if (!id) continue; // refused: nothing was written, so the next pass tries again
 				created++;
 			}

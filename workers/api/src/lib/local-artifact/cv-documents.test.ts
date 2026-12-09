@@ -47,7 +47,8 @@ function fakeCv(tool: string, args: Record<string, unknown>) {
 	}
 	return bad(`unexpected cv tool ${tool}`);
 }
-vi.mock("../jobs-app.js", () => ({
+vi.mock("../jobs-app.js", async (importOriginal) => ({
+	appRows: (await importOriginal<typeof import("../jobs-app.js")>()).appRows,
 	JOBS_MCP_URL: "https://mcp.proappstore.online/mcp/apps/jobs",
 	CV_MCP_URL: "https://mcp.proappstore.online/mcp/apps/cv",
 	callJobsTool: async (_env: unknown, _who: unknown, tool: string, args: Record<string, unknown>) => {

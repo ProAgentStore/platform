@@ -9,7 +9,8 @@ import type { Env } from "../../../types.js";
 
 const calls: Array<{ tool: string; args: Record<string, unknown>; instanceId: string }> = [];
 let outcome: { ok: true } | { ok: false; reason: "failed" | "no_grant" | "not_connected"; detail: string } = { ok: true };
-vi.mock("../../jobs-app.js", () => ({
+vi.mock("../../jobs-app.js", async (importOriginal) => ({
+	appRows: (await importOriginal<typeof import("../../jobs-app.js")>()).appRows,
 	callJobsTool: async (_env: unknown, who: { instanceId: string }, tool: string, args: Record<string, unknown>) => {
 		calls.push({ tool, args, instanceId: who.instanceId });
 		return outcome;
