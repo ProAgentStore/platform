@@ -232,6 +232,17 @@ export async function agentSignInWillTry(env: Env, uid: string, run: ApplyRun, s
 	return (await provisionable(env, run, settings, deps, true)) !== null;
 }
 
+/** Why the agent's sign-in did not (or no longer) acts on a `login_required` wall, in words for the owner: the recorded failure, else what is missing. */
+export async function agentSignInBlockNote(env: Env, run: ApplyRun, settings: Pick<ApplicationRunnerSettings, "signInEmail">): Promise<string> {
+	const host = typeof run.pause?.domain === "string" ? run.pause.domain : "";
+	if (!host) return "The run stopped at a sign-in page.";
+	const row = await env.DB.prepare("SELECT state, failure FROM local_apply_agent_sign_ins WHERE run_id = ?1").bind(run.id).first<Pick<Row, "state" | "failure">>().catch(() => null);
+	if (row?.failure) return FAILURE_TEXT[row.failure]?.(host) ?? `The agent's sign-in to ${host} failed.`;
+	if (row) return `${host} asked for a sign-in again after the agent had tried.`;
+	if (seekSite(host) && settings.signInEmail && !(await emailPermitted(env, run.instanceId).catch(() => false))) return FAILURE_TEXT.email_not_permitted(host);
+	return `No saved login for ${host}${seekSite(host) ? " and no sign-in email in the Runner's settings" : ""}, so the agent had nothing to sign in with.`;
+}
+
 /**
  * Advance the agent-driven sign-in by one sync. On the first `login_required` pause it provisions the login
  * and returns `waiting`; while the runner reports `signing_in` it reads the emailed code when asked for;

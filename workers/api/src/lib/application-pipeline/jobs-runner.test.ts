@@ -35,6 +35,9 @@ vi.mock("../runner-admission-gate.js", () => ({ overloadRefusal: async () => nul
 vi.mock("../browser-screenshots.js", async (orig) => ({ ...(await orig<typeof import("../browser-screenshots.js")>()), browserScreenshotSettings: async () => ({ enabled: true, blurFormFields: true }) }));
 vi.mock("../browser-settings-dispatch.js", () => ({ websiteAccessForInstance: async () => undefined }));
 vi.mock("../local-apply/owner-facts.js", () => ({ readOwnerFactValues: async () => undefined, ownerFactsSnapshot: async () => undefined }));
+let signInSettings: { signInEmail: string | null; accountCreation?: boolean };
+vi.mock("../local-apply/runner-settings.js", async (importOrig) => { const orig = await importOrig<typeof import("../local-apply/runner-settings.js")>(); return { ...orig, runnerSettingsFor: async (...a: Parameters<typeof orig.runnerSettingsFor>) => ({ ...(await orig.runnerSettingsFor(...a)), ...signInSettings }) }; });
+vi.mock("../connectors/gmail.js", async (orig) => ({ ...(await orig<typeof import("../connectors/gmail.js")>()), emailPermitted: async () => true }));
 vi.mock("../local-apply/apply.js", () => ({ runnerContractProblem: () => null }));
 vi.mock("../../routes/instances-runtime.js", () => ({
 	getLiveRuntime: async () => runtime,
@@ -109,6 +112,7 @@ beforeEach(async () => {
 	jobs = jobsBackend;
 	cvAnswer = (tool) => (tool === "get_document" ? rows([{ kind: "resume", content_md: RESUME }, { kind: "cover_letter", content_md: COVER }]) : tool === "get_facts" ? rows([{ key: "first_name", value: "Sam" }, { key: "work_rights_au", value: "citizen" }]) : none);
 	runtimeAnswer = () => Response.json({ ok: true });
+	signInSettings = { signInEmail: null };
 	d1 = realSchemaD1();
 	seedTenant(d1, { userId: "u1", instanceIds: ["runner"] });
 	env = { DB: d1.DB, AGENT: { idFromName: (n: string) => n, get: () => ({ fetch: async () => Response.json({}) }) } } as unknown as Env;
@@ -374,6 +378,63 @@ describe("questions only the owner can answer", () => {
 		expect(sent("/local-apply/cancel")).toHaveLength(1);
 		expect(of("upsert_application")[0].args).toMatchObject({ status: "blocked", block_reason: "login_required", lease_id: "lease-1" });
 		expect(run()).toMatchObject({ status: "blocked" });
+	});
+
+	describe("the agent sign-in on a login_required wall (#1779)", () => {
+		const wall = { reason: "login_required", domain: "au.seek.com", url: "https://au.seek.com/oauth/login" };
+		const SIGNING_IN = { state: "signing_in", origin: "au.seek.com", secrets: ["PAGS_LOGIN_USERNAME"], codeRequested: false, newPasswordRequested: false, linkRequested: false };
+		const withSecrets = (status: (path: string) => Response, secrets: Response = Response.json({ ok: true, signIn: SIGNING_IN })) => (path: string) => (path === "/local-apply/sign-in-secrets" ? secrets : status(path));
+		const signIn = () => d1.sqlite.prepare("SELECT state, failure, host FROM local_apply_agent_sign_ins").all() as Array<Record<string, unknown>>;
+
+		it("with a sign-in email set, the secrets are provisioned and the run goes on: no cancel, no block, the lease is kept", async () => {
+			signInSettings = { signInEmail: "me@example.com" };
+			runtimeAnswer = withSecrets(paused(wall));
+			await syncJobsRunnerRuns(env, 25, 2_000);
+			expect(sent("/local-apply/sign-in-secrets")[0].body).toEqual({ runId: run().id, secrets: { PAGS_LOGIN_USERNAME: "me@example.com" } });
+			expect(sent("/local-apply/cancel")).toEqual([]);
+			expect(of("upsert_application")).toEqual([]);
+			expect(run()).toMatchObject({ status: "running", lease_id: "lease-1" });
+			expect(signIn()).toEqual([{ state: "signing_in", failure: null, host: "au.seek.com" }]);
+			// The runner is signing in: the lease keeps renewing and the run stays open; its own verdict settles the sign-in.
+			runtimeAnswer = (path) => (path === "/local-apply/status" ? Response.json({ state: "running", signIn: SIGNING_IN, events: [{ seq: 4, type: "policy.decision", at: new Date().toISOString(), detail: { tool: "agent_sign_in", decision: "signed_in" } }], lastSeq: 4 }) : Response.json({ ok: true }));
+			calls.length = 0;
+			await syncJobsRunnerRuns(env, 25, 2_000 + 10 * 60_000);
+			expect(of("renew_lease")).toHaveLength(1);
+			expect(signIn()[0].state).toBe("signed_in");
+			expect(run()).toMatchObject({ status: "running" });
+		});
+
+		it("with nothing to sign in with, the application is blocked and the note says why", async () => {
+			runtimeAnswer = paused(wall);
+			await syncJobsRunnerRuns(env, 25, 2_000);
+			expect(sent("/local-apply/sign-in-secrets")).toEqual([]);
+			expect(sent("/local-apply/cancel")).toHaveLength(1);
+			expect(of("upsert_application")[0].args).toMatchObject({ status: "blocked", block_reason: "login_required" });
+			expect(String(of("upsert_application")[0].args.questions)).toContain("No saved login for au.seek.com and no sign-in email");
+			expect(run()).toMatchObject({ status: "blocked" });
+		});
+
+		it("a sign-in the runner would not take, or that did not get through, blocks with the recorded reason", async () => {
+			signInSettings = { signInEmail: "me@example.com" };
+			runtimeAnswer = withSecrets(paused(wall), new Response("{}", { status: 404 }));
+			await syncJobsRunnerRuns(env, 25, 2_000);
+			expect(signIn()).toMatchObject([{ state: "failed", failure: "runner_outdated" }]);
+			expect(sent("/local-apply/cancel")).toHaveLength(1);
+			expect(of("upsert_application")[0].args).toMatchObject({ status: "blocked", block_reason: "login_required" });
+			expect(String(of("upsert_application")[0].args.questions)).toContain("older than the agent-driven sign-in");
+			expect(run()).toMatchObject({ status: "blocked" });
+		});
+
+		it("a wall that is still there after the grace period means the login did not work: blocked", async () => {
+			signInSettings = { signInEmail: "me@example.com" };
+			runtimeAnswer = withSecrets(paused(wall));
+			await syncJobsRunnerRuns(env, 25, 2_000);
+			expect(run()).toMatchObject({ status: "running" });
+			await syncJobsRunnerRuns(env, 25, 2_000 + 60_000);
+			expect(signIn()).toMatchObject([{ state: "failed", failure: "not_signed_in" }]);
+			expect(String(of("upsert_application").at(-1)?.args.questions)).toContain("did not get past au.seek.com's sign-in");
+			expect(run()).toMatchObject({ status: "blocked" });
+		});
 	});
 });
 

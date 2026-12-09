@@ -41,6 +41,9 @@ import { PORTABLE_DOCUMENT_BYTES, type PortableDocument } from "../local-artifac
 import { cloudDocumentsRunnerProblem } from "../local-artifact/cloud-documents.js";
 import { MATERIALS_READY_EVENT } from "../local-artifact/contract.js";
 import { runnerSettingsFor } from "../local-apply/runner-settings.js";
+import { advanceAgentSignIn, agentSignInBlockNote, agentSignInWillTry, parseRunnerSignIn, signedInEventIn, type AgentSignInSync } from "../local-apply/agent-sign-in.js";
+import { parseApplyRunnerBatch } from "../local-apply/trace-integrity.js";
+import type { ApplyRun, ApplyRunPolicy } from "../local-apply/store.js";
 import { hostOfUrl, type ApplicationRunnerSettings } from "../local-apply/policy.js";
 import { ownerFactsSnapshot, readOwnerFactValues } from "../local-apply/owner-facts.js";
 import { decideCheckpoint } from "../local-apply/brain.js";
@@ -455,7 +458,7 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 			...(answers.length ? { ownerAnswers: answers.map(({ question, answer }) => ({ question, answer })) } : {}),
 		};
 		await env.DB.prepare("INSERT INTO jobs_apply_runs (id, instance_id, user_id, jobs_application_id, lease_id, status, application_version, resume_sha256, cover_letter_sha256, policy, gate_id, max_minutes, lease_renewed_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7, ?8, ?9, ?1, ?10, ?11, ?11, ?11)")
-			.bind(runId, who.instanceId, who.userId, applicationId, leaseId, version, pinned.resume, pinned.cover, JSON.stringify({ toolAccess: settings.toolAccess, escalationLevel: settings.escalationLevel }), settings.maxMinutes, now).run();
+			.bind(runId, who.instanceId, who.userId, applicationId, leaseId, version, pinned.resume, pinned.cover, JSON.stringify({ toolAccess: settings.toolAccess, escalationLevel: settings.escalationLevel, ...(settings.toolAccess === "full" && settings.accountCreation ? { accountOperations: true } : {}) }), settings.maxMinutes, now).run();
 		held = null; // the run row owns the lease: the sweep renews it and releases it on every exit
 const end = async (status: "failed" | "released", error: string, outcome: "requeue" | "failed") => {
 			await finish(env, { id: runId }, status, error, now);
@@ -615,6 +618,27 @@ async function resumeIfAnswered(env: Env, run: RunRow, runtime: NonNullable<Awai
 	for (const a of answers) await jobs(env, who, "resolve_decision", { decision_id: a.w.decision_id, resolution: `Given to the running Runner (run ${run.id}).`, agent_label: RUNNER_AGENT_LABEL });
 }
 
+/** The slice of an ApplyRun the agent sign-in reads, built from this run: its id, instance, pause and the owner's frozen account authorization. */
+const signInRunOf = (run: RunRow, status: "running" | "paused", pause: Rec): ApplyRun => ({
+	id: run.id, instanceId: run.instance_id, applicationId: run.jobs_application_id, status,
+	policy: parse<ApplyRunPolicy>(run.policy, {} as ApplyRunPolicy),
+	pause: status === "paused" ? { reason: "login_required", ...(text(pause.domain) ? { domain: text(pause.domain).slice(0, 253) } : {}) } : null,
+	trace: [], runnerSeq: run.runner_seq, lastSyncedAt: run.last_synced_at, createdAt: run.created_at,
+} as unknown as ApplyRun);
+
+/**
+ * #1779: a sign-in wall the agent can clear (#1412) is not the owner's. Returns true when the run carries on (the sign-in was
+ * provisioned or is still in progress), false when the agent will not or could not sign in and the owner must be told.
+ */
+async function signInPause(env: Env, run: RunRow, sync: AgentSignInSync, pause: Rec, now: number): Promise<{ carryOn: boolean; note: string }> {
+	const settings = await runnerSettingsFor(env, run.instance_id, run.user_id).catch(() => null);
+	const ar = signInRunOf(run, "paused", pause);
+	if (!settings || !(await agentSignInWillTry(env, run.user_id, ar, settings).catch(() => false))) return { carryOn: false, note: settings ? await agentSignInBlockNote(env, ar, settings) : "The run stopped at a sign-in page." };
+	const out = await advanceAgentSignIn(env, run.user_id, ar, settings, sync, now);
+	if (out.outcome === "provisioned" || out.outcome === "waiting" || out.outcome === "signed_in") return { carryOn: true, note: "" };
+	return { carryOn: false, note: await agentSignInBlockNote(env, ar, settings) };
+}
+
 /** Bring one active run up to date: keep its lease, pull the runner's status, answer its checkpoints, settle a result. */
 async function syncRun(env: Env, run: RunRow, now: number): Promise<void> {
 	const who = whoOf(run);
@@ -641,6 +665,8 @@ async function syncRun(env: Env, run: RunRow, now: number): Promise<void> {
 	const lastSeq = typeof body.lastSeq === "number" && body.lastSeq >= run.runner_seq ? body.lastSeq : run.runner_seq;
 	await env.DB.prepare("UPDATE jobs_apply_runs SET runner_seq = ?2, last_synced_at = ?3, updated_at = ?3 WHERE id = ?1 AND status IN ('running', 'waiting_answer')").bind(run.id, lastSeq, now).run();
 	const current: RunRow = { ...run, runner_seq: lastSeq };
+	const batch = parseApplyRunnerBatch(body.events, body.lastSeq, run.runner_seq);
+	const signInSync: AgentSignInSync = { signIn: body.state === "running" ? parseRunnerSignIn(body.signIn) : null, events: batch?.events ?? [] };
 	if (body.state === "ended" && body.result !== undefined) {
 		// A full status page may have more events behind it, but the result is complete with the first page.
 		if (Array.isArray(body.events) && body.events.length >= RUNNER_STATUS_PAGE) { /* the next sweep reads the rest; the result is already final */ }
@@ -671,15 +697,24 @@ async function syncRun(env: Env, run: RunRow, now: number): Promise<void> {
 			const raised = await raiseQuestions(env, current, questions);
 			if (raised.length) await env.DB.prepare("UPDATE jobs_apply_runs SET status = 'waiting_answer', waiting_decisions = ?2, pause_key = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'running'").bind(run.id, JSON.stringify(raised), text(pause.handoffRequestId) || null, now).run();
 		} else if (LOCAL_APPLY_PAUSE_REASONS.includes(reason as never)) {
+			// #1779: a sign-in the agent can clear (#1412) keeps the run going; the lease is renewed above on every sweep meanwhile.
+			let signInNote = "";
+			if (reason === "login_required") {
+				const agent = await signInPause(env, current, signInSync, pause, now);
+				if (agent.carryOn) return;
+				signInNote = agent.note;
+			}
 			// A sign-in, CAPTCHA or consent wall is the owner's. The browser is released and the application waits in Jobs.
 			await callRuntime(env, runtime, LOCAL_APPLY_CANCEL_PATH, { method: "POST", body: JSON.stringify({ runId: run.id }) }).catch(() => null);
-			const why = `The run stopped at a ${reason.replace(/_/g, " ")} that only you can handle. Nothing was sent.`;
+			const why = `The run stopped at a ${reason.replace(/_/g, " ")} that only you can handle.${signInNote ? ` ${signInNote}` : ""} Nothing was sent.`;
 			if (current.authorization_id && !(await closeClaim(env, current, current.continue_delivered ? "unconfirmed" : "not_submitted", undefined, why))) return;
 			if (!(await blockApplication(env, current, reason, [why]))) return;
 await finish(env, current, "blocked", reason, now);
 		}
 		return;
 	}
+	// #1779: the agent is signing in: read the emailed code it asked for, or record that it got in.
+	if (body.state === "running" && (signInSync.signIn || signedInEventIn(signInSync.events))) await advanceAgentSignIn(env, current.user_id, signInRunOf(current, "running", {}), (await runnerSettingsFor(env, run.instance_id, run.user_id).catch(() => null)) ?? { signInEmail: null }, signInSync, now);
 	if (lostByTime) await endLost(env, current, "The run did not finish within its time limit.", now);
 }
 
