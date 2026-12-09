@@ -34,7 +34,7 @@ const env = {
 		}),
 	},
 } as unknown as Env;
-const lead = (n: number, extra: Record<string, unknown> = {}) => ({ id: `lead-${n}`, data: { url: `https://jobs.example.com/job/${n}`, title: `Engineer ${n}`, company: "Acme", status: "new", source_domain: "jobs.example.com", ...extra } });
+const lead = (n: number, extra: Record<string, unknown> = {}): { id: string; data: Record<string, unknown> } => ({ id: `lead-${n}`, data: { url: `https://jobs.example.com/job/${n}`, title: `Engineer ${n}`, company: "Acme", status: "new", source_domain: "jobs.example.com", ...extra } });
 const upserts = () => calls.filter((c) => c.tool === "upsert_application");
 
 beforeEach(() => {
