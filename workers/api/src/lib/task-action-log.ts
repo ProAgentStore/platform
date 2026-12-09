@@ -118,13 +118,9 @@ const refOf = (v: unknown): string | undefined => (typeof v === "string" && v.le
 
 let writeSeq = 0;
 
-/**
- * Write one action to the card's log. Best-effort: a log line must never fail the work it records. Returns whether the line is on the card
- * (true also for one skipped on purpose — no card, or already there); false only when the write FAILED (#1358), for the one caller that
- * must not acknowledge a record it could not keep.
- */
-export async function writeActionEntry(env: Pick<Env, "DB">, input: ActionInput): Promise<boolean> {
-	if (!input.taskId || !input.instanceId || !input.userId) return true;
+/** Prepare an action without executing it, so a caller can batch its own evidence with this same redacted projection. */
+export function prepareActionEntry(env: Pick<Env, "DB">, input: ActionInput): D1PreparedStatement | null {
+	if (!input.taskId || !input.instanceId || !input.userId) return null;
 	const at = input.at ?? Date.now();
 	// Time, then this isolate's write sequence: two actions in the same millisecond keep their order.
 	const id = `act-${String(at).padStart(13, "0")}-${String(++writeSeq % 1e9).padStart(9, "0")}-${crypto.randomUUID()}`;
@@ -145,16 +141,24 @@ export async function writeActionEntry(env: Pick<Env, "DB">, input: ActionInput)
 		...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
 		...(refOf(input.ref) ? { ref: refOf(input.ref) } : {}),
 	};
-	try {
-		await env.DB.prepare(
+	return env.DB.prepare(
 			`INSERT INTO instance_runtime_task_events (id, instance_id, user_id, task_id, type, payload, created_at)
 			 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
 			 WHERE ?8 IS NULL OR NOT EXISTS (
 			   SELECT 1 FROM instance_runtime_task_events
 			    WHERE user_id = ?3 AND task_id = ?4 AND type = ?5 AND json_extract(payload, '$.dedupeKey') = ?8)`,
 		)
-			.bind(id, input.instanceId, input.userId, input.taskId, ACTION_EVENT_TYPE, JSON.stringify(payload), sqlTime(at), input.dedupeKey ?? null)
-			.run();
+			.bind(id, input.instanceId, input.userId, input.taskId, ACTION_EVENT_TYPE, JSON.stringify(payload), sqlTime(at), input.dedupeKey ?? null);
+}
+
+/**
+ * Write one action to the card's log. Best-effort: a log line must never fail the work it records. Returns whether the line is on the card
+ * (true also for one skipped on purpose — no card, or already there); false only when the write FAILED (#1358), for the one caller that
+ * must not acknowledge a record it could not keep.
+ */
+export async function writeActionEntry(env: Pick<Env, "DB">, input: ActionInput): Promise<boolean> {
+	try {
+		await prepareActionEntry(env, input)?.run();
 		return true;
 	} catch {
 		/* the record of the work, never the work */

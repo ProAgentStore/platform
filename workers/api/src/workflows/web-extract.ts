@@ -84,7 +84,7 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 		let steps = 0;
 		const outcome = await runWebExtract({
 			now: () => Date.now(),
-			onEvidence: async input => { await recordDiagnosticStep(env,{taskId,instanceId,userId},input); await touchWebExtractRun(env,taskId,visited,steps).catch(()=>undefined); },
+			onEvidence: async input => { await recordDiagnosticStep(env,{taskId,instanceId,userId},input,{visited,steps}); },
 			// The decision crosses the step boundary as JSON text: its `result` is arbitrary model JSON, which the step's `Serializable` type cannot follow.
 			decide: async (p) => {
 				steps++;

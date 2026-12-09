@@ -1,8 +1,11 @@
 import type { Env } from "../../types.js";
-import { writeActionEntry } from "../task-action-log.js";
+import { prepareActionEntry } from "../task-action-log.js";
 import { logEvent } from "../events.js";
+import { sqlTime } from "../sql-time.js";
 import { CAPTURE_DESCRIPTION, CAPTURE_DISCLOSURE, DIAGNOSTIC_LIMITS as L, bytes, digest, sanitizePayload, sanitizeMetadata, type CapturePolicy, type DiagnosticScope, type ArtifactRef, type StepInput } from "./diagnostic-contract.js";
 export type DiagnosticEnv = Pick<Env, "DB">;
+export interface DiagnosticCheckpoint { visited:string[]; steps:number }
+const checkpointStatement=(env:DiagnosticEnv,scope:DiagnosticScope,checkpoint:DiagnosticCheckpoint)=>env.DB.prepare("UPDATE web_extract_runs SET visited=CASE WHEN json_array_length(visited)>json_array_length(?1) THEN visited ELSE ?1 END,steps=MAX(steps,?2),updated_at=?3 WHERE id=?4 AND instance_id=?5 AND user_id=?6 AND status IN ('queued','running')").bind(JSON.stringify(checkpoint.visited),checkpoint.steps,sqlTime(),scope.taskId,scope.instanceId,scope.userId);
 export async function captureSettings(env: DiagnosticEnv, instanceId: string, userId: string) {
  const r = await env.DB.prepare("SELECT enabled,generation,changed_at,disclosure FROM web_extract_capture_config WHERE instance_id=?1 AND user_id=?2").bind(instanceId,userId).first<{enabled:number;generation:number;changed_at:number;disclosure:string}>();
  return { enabled: !!r?.enabled && r.disclosure===CAPTURE_DISCLOSURE, acceptedDisclosure:r?.enabled?r.disclosure:null, generation:r?.generation ?? 0, changedAt:r?.changed_at ?? null, disclosure:CAPTURE_DISCLOSURE, description:CAPTURE_DESCRIPTION, limits:L };
@@ -17,7 +20,7 @@ export async function captureArtifact(env: DiagnosticEnv, scope: DiagnosticScope
  const raw=JSON.stringify(value) ?? "null";
  if(bytes(raw)>L.taskBytes)return {kind,state:"over_cap",originalBytes:bytes(raw),notReplayable:true,format:"json",parseStatus:"not_captured"};
  const body=JSON.stringify(sanitizePayload(value)) ?? "null";
- const ref:ArtifactRef={kind,state:"not_recorded",originalBytes:bytes(raw),notReplayable:raw!==body,format:"json",parseStatus:"valid_json"};
+ const ref:ArtifactRef={kind,state:"not_recorded",originalBytes:bytes(raw),notReplayable:true,format:"json",parseStatus:"not_captured"};
  const hash=await digest(body), size=bytes(body), now=Date.now();
  if(size>L.taskBytes)return {...ref,state:"over_cap"};
  // Expired account bytes are removed before the atomic admission; DELETE+INSERT serialize in one D1 transaction.
@@ -39,7 +42,7 @@ export async function captureArtifact(env: DiagnosticEnv, scope: DiagnosticScope
  else if(d.payload_until<=now)ref.state="expired";
  else if(!d.capture_enabled)ref.state="capture_disabled";
  else if(!d.enabled||d.disclosure!==CAPTURE_DISCLOSURE||d.generation!==d.current_generation)ref.state="revoked";
- else if(d.retained || inserted.meta?.changes)Object.assign(ref,{state:raw!==body?"redacted":"retained",digest:hash,capturedBytes:size,sanitized:raw!==body});
+ else if(d.retained || inserted.meta?.changes)Object.assign(ref,{state:raw!==body?"redacted":"retained",digest:hash,capturedBytes:size,sanitized:raw!==body,notReplayable:raw!==body,parseStatus:"valid_json"});
  else ref.state="over_cap";
  return ref;
 }
@@ -47,22 +50,33 @@ export async function markRecordingGap(env: DiagnosticEnv, scope: DiagnosticScop
  await env.DB.prepare("UPDATE web_extract_diagnostics SET recording_gap=1 WHERE task_id=?1 AND instance_id=?2 AND user_id=?3").bind(scope.taskId,scope.instanceId,scope.userId).run().catch(()=>undefined);
 }
 /** Best-effort diagnostic side effect. Its failure cannot change the task outcome. */
-export async function recordDiagnosticStep(env: DiagnosticEnv, scope: DiagnosticScope, input: StepInput): Promise<boolean> {
+export async function recordDiagnosticStep(env: DiagnosticEnv, scope: DiagnosticScope, input: StepInput, checkpoint?:DiagnosticCheckpoint): Promise<boolean> {
  try {
   const metadata=JSON.stringify(sanitizeMetadata(input.metadata??{}));
   if(bytes(metadata)>8192)throw new Error("diagnostic metadata too large");
-  const artifacts:ArtifactRef[]=[];
-  for(const [kind,payload] of Object.entries(input.payloads??{}))artifacts.push(await captureArtifact(env,scope,kind,payload));
+  const artifacts:ArtifactRef[]=[],payloads=Object.entries(input.payloads??{});
+  // These manifest dispositions are one-way: enabling capture later cannot enable an old task.
+  // Read once per event, never sanitize/hash or mutate artifact storage for unavailable capture.
+  const disposition=payloads.length?await env.DB.prepare("SELECT capture_enabled,purged,payload_until FROM web_extract_diagnostics WHERE task_id=?1 AND instance_id=?2 AND user_id=?3").bind(scope.taskId,scope.instanceId,scope.userId).first<{capture_enabled:number;purged:number;payload_until:number}>():null;
+  const unavailable=!disposition?"not_recorded":disposition.purged?"purged":disposition.payload_until<=Date.now()?"expired":!disposition.capture_enabled?"capture_disabled":null;
+  for(const [kind,payload] of payloads){
+   if(unavailable){const originalBytes=bytes(JSON.stringify(payload)??"null");artifacts.push({kind,state:originalBytes>L.taskBytes?"over_cap":unavailable,originalBytes,notReplayable:true,format:"json",parseStatus:"not_captured"});}
+   else artifacts.push(await captureArtifact(env,scope,kind,payload));
+  }
   const at=input.at??Date.now();
-  const r=await env.DB.prepare(`INSERT OR IGNORE INTO web_extract_diagnostic_steps(task_id,event_key,at,kind,metadata,artifacts)
+  const statement=env.DB.prepare(`INSERT OR IGNORE INTO web_extract_diagnostic_steps(task_id,event_key,at,kind,metadata,artifacts)
  SELECT task_id,?4,?5,?6,?7,?8 FROM web_extract_diagnostics WHERE task_id=?1 AND instance_id=?2 AND user_id=?3 AND metadata_until>?5`)
-  .bind(scope.taskId,scope.instanceId,scope.userId,input.key,at,input.kind,metadata,JSON.stringify(artifacts)).run();
+  .bind(scope.taskId,scope.instanceId,scope.userId,input.key,at,input.kind,metadata,JSON.stringify(artifacts));
   // Stable dedupe key makes a retried projection repair possible without duplicate action entries.
   const terminal=input.kind==="task.finished" ? input.metadata?.status : null;
-  const projected=await writeActionEntry(env,{...scope,actor:"web-extract",actionType:input.kind,summary:terminal=== "completed"||terminal==="failed"||terminal==="cancelled"?`Web lookup ${terminal}`:`Web lookup: ${input.kind}`,status:terminal==="cancelled"?"skipped":terminal==="failed"||/failed|refused|rejected/.test(input.kind)?"error":/start|dispatch/.test(input.kind)?"running":"ok",at,dedupeKey:`web-extract:${input.key}`,ref:scope.taskId});
-  if(!projected)await markRecordingGap(env,scope);
-  return !!r.meta?.changes || projected;
+  const action=prepareActionEntry(env,{...scope,actor:"web-extract",actionType:input.kind,summary:terminal=== "completed"||terminal==="failed"||terminal==="cancelled"?`Web lookup ${terminal}`:`Web lookup: ${input.kind}`,status:terminal==="cancelled"?"skipped":terminal==="failed"||/failed|refused|rejected/.test(input.kind)?"error":/start|dispatch/.test(input.kind)?"running":"ok",at,dedupeKey:`web-extract:${input.key}`,ref:scope.taskId});
+  // One awaited D1 transaction retains ordered evidence, its board projection and crash progress.
+  const statements=[statement,...(action?[action]:[]),...(checkpoint?[checkpointStatement(env,scope,checkpoint)]:[])];
+  await env.DB.batch(statements);
+  return true;
  }catch{
+  // A failed evidence transaction must not erase the last independently recoverable progress.
+  if(checkpoint)await checkpointStatement(env,scope,checkpoint).run().catch(()=>undefined);
   await markRecordingGap(env,scope);
   await logEvent(env as Env,{source:"web-extract",event:"web_extract.diagnostic_gap",level:"warn",message:"Lookup diagnostic evidence could not be retained",userId:scope.userId,instanceId:scope.instanceId,traceId:scope.taskId}).catch(()=>undefined);
   return false;

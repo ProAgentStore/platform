@@ -345,3 +345,12 @@ ADR 0004's narrow artifact extension: seven-day payload retention, fourteen-day 
 purged/capped/redacted coverage. Sanitized input may not be replayable. No hidden reasoning is stored.
 App-grant credentials cannot reach these owner routes. Authenticated app/grant attribution is kept
 separate from optional `X-FAS-Request-Id` / `X-FAS-Attempt-Id` correlation hints, which confer no trust.
+
+Evidence remains awaited, but its journal entry, action projection and monotonic crash checkpoint
+share one D1 batch. Payload-bearing events first read the task's frozen capture disposition once;
+default-off, purged or expired tasks skip artifact sanitization, hashing and quota mutations.
+Enabled capture still checks current consent generation and atomic quotas at insertion. The
+SQLite-backed transport regression bounds default-off metadata events to one D1 round trip and
+payload-bearing events to two, independent of payload count; this is a transport-operation bound,
+not a promise of end-to-end lookup latency. A failed journal transaction marks a recording gap and
+attempts the scoped progress checkpoint separately. Wall-clock and provider budgets are unchanged.
