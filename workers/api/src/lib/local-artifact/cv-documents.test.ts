@@ -1,4 +1,4 @@
-/** #1586: tailored applications are mirrored to the Jobs app by the platform, and a Jobs failure never blocks anything. */
+/** #1624: tailored documents are mirrored to the CV app by the platform, a CV failure never blocks anything, and the Jobs app receives no application data (#1769). */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realSchemaD1, type RealSchemaD1 } from "../d1-sqlite.js";
 import { sha256Hex } from "../../agent-storage-utils.js";
@@ -11,43 +11,21 @@ import { pipelineHealth } from "../applications/pipeline-health.js";
 
 const { exportCall } = vi.hoisted(() => ({ exportCall: vi.fn() }));
 vi.mock("../../routes/instances-runtime.js", () => ({ callRuntime: exportCall, runtimeJson: (r: Response) => r.json() }));
-const calls: Array<{ tool: string; args: Record<string, unknown>; instanceId: string }> = [];
-let outcome: { ok: true } | { ok: false; reason: "failed" | "no_grant"; detail: string } = { ok: true };
+/** Every call to a Jobs tool. The Jobs app receives no application data (#1769), so this stays empty. */
+const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
 const cvCalls: Array<{ tool: string; args: Record<string, unknown>; instanceId: string; url: string }> = [];
 let cvOutcome: { ok: true } | { ok: false; reason: "failed" | "no_grant"; detail: string } = { ok: true };
 /**
  * SYNTHETIC stores that follow the published tool contracts (list_app_tools for the jobs and cv apps), so a write can be
  * read back through the app's own read tool. They validate required params the way the real tools declare them. They are
  * NOT the live apps: they prove what PAGS sends and records, not how jobs.proappstore.online or cv.proappstore.online behave.
- * Off by default (`fake = false`), so the canned `outcome` / `cvOutcome` tests above are untouched.
+ * Off by default (`fake = false`), so the canned `cvOutcome` tests above are untouched.
  */
 let fake = false;
 type Row = Record<string, unknown>;
-const jobsStore = new Map<string, Row>();
 const cvStore = new Map<string, Row>(); // key: external_id|kind
 const missing = (args: Record<string, unknown>, required: string[]) => required.filter((k) => typeof args[k] !== "string" || !(args[k] as string).trim());
 const bad = (detail: string) => ({ ok: false as const, reason: "failed" as const, detail });
-function fakeJobs(tool: string, args: Record<string, unknown>) {
-	if (tool === "save_tailored_application") {
-		const m = missing(args, ["external_id", "source_url", "title", "company_name"]);
-		if (m.length) return bad(`missing required param: ${m.join(", ")}`);
-		const prior = jobsStore.get(String(args.external_id));
-		jobsStore.set(String(args.external_id), { ...args, status: prior?.status ?? "tailored" }); // a re-save keeps the status
-		return { ok: true as const };
-	}
-	if (tool === "set_tailored_status") {
-		const row = jobsStore.get(String(args.external_id));
-		if (!row) return bad("tailored application not found");
-		if (!["tailored", "approved", "submitted", "failed", "archived"].includes(String(args.status))) return bad(`bad status ${String(args.status)}`);
-		jobsStore.set(String(args.external_id), { ...row, status: args.status, ...(args.note ? { note: args.note } : {}), ...(args.submitted_at ? { submitted_at: args.submitted_at } : {}) });
-		return { ok: true as const };
-	}
-	if (tool === "get_my_tailored") {
-		const row = jobsStore.get(String(args.external_id));
-		return { ok: true as const, data: row ? [row] : "No results found." };
-	}
-	return bad(`unexpected jobs tool ${tool}`);
-}
 function fakeCv(tool: string, args: Record<string, unknown>) {
 	if (tool === "save_document") {
 		const m = missing(args, ["external_id", "kind", "company", "position", "content_md"]);
@@ -72,14 +50,13 @@ function fakeCv(tool: string, args: Record<string, unknown>) {
 vi.mock("../jobs-app.js", () => ({
 	JOBS_MCP_URL: "https://mcp.proappstore.online/mcp/apps/jobs",
 	CV_MCP_URL: "https://mcp.proappstore.online/mcp/apps/cv",
-	callJobsTool: async (_env: unknown, who: { instanceId: string }, tool: string, args: Record<string, unknown>) => {
-		calls.push({ tool, args, instanceId: who.instanceId });
-		if (fake) return fakeJobs(tool, args);
-		return outcome;
+	callJobsTool: async (_env: unknown, _who: unknown, tool: string, args: Record<string, unknown>) => {
+		calls.push({ tool, args });
+		return { ok: true };
 	},
 	callAppTool: async (_env: unknown, who: { instanceId: string }, url: string, tool: string, args: Record<string, unknown>) => {
 		cvCalls.push({ tool, args, instanceId: who.instanceId, url });
-		if (fake) return url.endsWith("/apps/cv") ? fakeCv(tool, args) : fakeJobs(tool, args);
+		if (fake) return fakeCv(tool, args);
 		return cvOutcome;
 	},
 	jobsAccountProblem: async () => null,
@@ -87,12 +64,10 @@ vi.mock("../jobs-app.js", () => ({
 const { persistCloudDocuments } = await import("./cloud-documents.js");
 const { moveApplication } = await import("../local-apply/store.js");
 const { settleApplication, setApplicationMirror } = await import("./store.js");
-const { syncApplicationToJobs, syncPendingToJobs, JOBS_SYNC_RETRY_MS } = await import("../jobs-tailored.js");
-const { syncApplicationToCv, syncPendingToCv } = await import("../cv-documents.js");
-const { callJobsTool, callAppTool, CV_MCP_URL } = await import("../jobs-app.js");
-// What index.ts does at startup: both mirrors, Jobs first.
+const { syncApplicationToCv, syncPendingToCv, CV_SYNC_RETRY_MS } = await import("../cv-documents.js");
+const { callAppTool, CV_MCP_URL } = await import("../jobs-app.js");
+// What index.ts does at startup.
 setApplicationMirror(async (e, u, id) => {
-	await syncApplicationToJobs(e, u, id);
 	await syncApplicationToCv(e, u, id);
 });
 
@@ -135,10 +110,8 @@ async function readyApplication() {
 
 beforeEach(() => {
 	fake = false;
-	jobsStore.clear();
 	cvStore.clear();
 	calls.length = 0;
-	outcome = { ok: true };
 	cvCalls.length = 0;
 	cvOutcome = { ok: true };
 	files = new Map();
@@ -156,84 +129,8 @@ beforeEach(() => {
 });
 afterEach(() => d1.close());
 
-describe("tailoring completion -> Jobs save_tailored_application", () => {
-	it("materials_ready causes exactly one save, as the Tailor, with the lead, texts, file names and answers", async () => {
-		await readyApplication();
-		expect(calls).toHaveLength(1); // made by settling itself
-		await syncApplicationToJobs(env(), "owner", "application"); // a repeat changes nothing
-		expect(calls).toHaveLength(1);
-		expect(calls[0]).toMatchObject({ tool: "save_tailored_application", instanceId: "tailor" });
-		expect(calls[0].args).toEqual({
-			external_id: "application",
-			source_url: "https://jobs.example.com/job",
-			title: "Engineer",
-			company_name: "Acme",
-			location: "Melbourne",
-			resume_md: "Synthetic resume text\n",
-			cover_letter_md: "Synthetic cover_letter text\n",
-			answers: JSON.stringify([{ question: "Work rights?", answer: "Citizen" }]),
-			resume_file_name: expect.stringMatching(/resume/),
-			cover_letter_file_name: expect.stringMatching(/cover/),
-		});
-	});
-
-	it("a Jobs error does not fail tailoring; it is recorded, shown in pipeline health, and retried by the sweep", async () => {
-		outcome = { ok: false, reason: "failed", detail: "Jobs is down" };
-		await readyApplication(); // settle itself must not throw
-		const row = () => d1.sqlite.prepare("SELECT status, jobs_synced_key AS k, jobs_sync_error AS e FROM job_applications WHERE id='application'").get() as { status: string; k: string | null; e: string | null };
-		expect(row()).toMatchObject({ status: "materials_ready", k: null });
-		expect(row().e).toContain("Jobs is down");
-		const health = await pipelineHealth(env(), "owner", { scouts: [], tailors: ["tailor"], runners: [] }, [], Date.now());
-		expect(health.problems.map((p) => p.code)).toContain("jobs_sync_failing");
-		d1.exec(`UPDATE job_applications SET updated_at = ${Date.now()}`); // the fixture settles at epoch 2000, outside the sweep window
-		outcome = { ok: true };
-		expect(await syncPendingToJobs(env(), Date.now() + 1000)).toBe(0); // backed off
-		expect(await syncPendingToJobs(env(), Date.now() + JOBS_SYNC_RETRY_MS + 1000)).toBe(1);
-		expect(row()).toMatchObject({ k: "tailor-run|materials_ready", e: null });
-	});
-
-	it("an instance with no grant is quiet: nothing fails and health stays clean", async () => {
-		outcome = { ok: false, reason: "no_grant", detail: "no grant" };
-		await readyApplication();
-		const health = await pipelineHealth(env(), "owner", { scouts: [], tailors: ["tailor"], runners: [] }, [], Date.now());
-		expect(health.problems.map((p) => p.code)).not.toContain("jobs_sync_failing");
-	});
-});
-
-describe("Runner outcome -> Jobs set_tailored_status", () => {
-	it("a confirmed submit sets status submitted with submitted_at, after the save", async () => {
-		await readyApplication();
-		calls.length = 0;
-		const get = async () => (await d1.DB.prepare("SELECT id, status, state_version AS stateVersion FROM job_applications WHERE id='application'").first()) as { id: string; status: "materials_ready"; stateVersion: number };
-		await moveApplication(env(), await get(), "owner", { to: "filling", actor: "runner", actorInstanceId: "apply", runId: "fill", bindRun: "fill" }, 3000);
-		await moveApplication(env(), await get() as never, "owner", { to: "submitted", actor: "runner", actorInstanceId: "apply", runId: "fill", expectRun: "fill", submitted: { at: "2026-11-07T01:02:03.000Z", url: "https://jobs.example.com/done" } }, 4000);
-		const status = calls.filter((c) => c.tool === "set_tailored_status");
-		expect(status).toHaveLength(1);
-		expect(status[0]).toMatchObject({ instanceId: "tailor", args: { external_id: "application", status: "submitted", submitted_at: Date.parse("2026-11-07T01:02:03.000Z") } });
-		expect(calls.map((c) => c.tool)).toEqual(["save_tailored_application", "set_tailored_status"]);
-	});
-
-	it("an archive sets status archived with the reason", async () => {
-		await readyApplication();
-		calls.length = 0;
-		const app = (await d1.DB.prepare("SELECT id, status, state_version AS stateVersion FROM job_applications WHERE id='application'").first()) as never;
-		await moveApplication(env(), app, "owner", { to: "archived", actor: "owner", actorInstanceId: "tailor", reason: "not_interested" }, 3000);
-		expect(calls.find((c) => c.tool === "set_tailored_status")?.args).toMatchObject({ status: "archived", note: "not_interested" });
-	});
-
-	it("a Jobs error does not fail the submission", async () => {
-		await readyApplication();
-		outcome = { ok: false, reason: "failed", detail: "Jobs is down" };
-		const get = async () => (await d1.DB.prepare("SELECT id, status, state_version AS stateVersion FROM job_applications WHERE id='application'").first()) as never;
-		await moveApplication(env(), await get(), "owner", { to: "filling", actor: "runner", runId: "fill", bindRun: "fill" }, 3000);
-		const moved = await moveApplication(env(), await get(), "owner", { to: "submitted", actor: "runner", runId: "fill", expectRun: "fill", submitted: { at: "2026-11-07T01:02:03.000Z", url: "https://x.example/done" } }, 4000);
-		expect(moved).toBe(true);
-		expect((d1.sqlite.prepare("SELECT status FROM job_applications WHERE id='application'").get() as { status: string }).status).toBe("submitted");
-	});
-});
-
 describe("#1624: tailoring completion and Runner outcomes -> CV save_document / set_document_status", () => {
-	const cvRow = () => d1.sqlite.prepare("SELECT cv_synced_key AS k, cv_sync_error AS e, jobs_synced_key AS jk FROM job_applications WHERE id='application'").get() as { k: string | null; e: string | null; jk: string | null };
+	const cvRow = () => d1.sqlite.prepare("SELECT cv_synced_key AS k, cv_sync_error AS e FROM job_applications WHERE id='application'").get() as { k: string | null; e: string | null };
 
 	it("materials_ready saves the resume, cover letter and answers once each, as the Tailor, on the CV endpoint", async () => {
 		await readyApplication();
@@ -242,7 +139,7 @@ describe("#1624: tailoring completion and Runner outcomes -> CV save_document / 
 		for (const c of cvCalls) expect(c).toMatchObject({ instanceId: "tailor", url: "https://mcp.proappstore.online/mcp/apps/cv" });
 		expect(cvCalls[0].args).toEqual({ external_id: "application", kind: "resume", company: "Acme", position: "Engineer", job_url: "https://jobs.example.com/job", content_md: "Synthetic resume text\n", file_name: expect.stringMatching(/resume/) });
 		expect(cvCalls[2].args.content_md).toBe("**Work rights?**\n\nCitizen");
-		expect(cvRow()).toEqual({ k: "tailor-run|materials_ready", e: null, jk: "tailor-run|materials_ready" });
+		expect(cvRow()).toEqual({ k: "tailor-run|materials_ready", e: null });
 	});
 
 	it("a run built from the CV book records its revision, playbook and region on every document", async () => {
@@ -262,18 +159,17 @@ describe("#1624: tailoring completion and Runner outcomes -> CV save_document / 
 		expect(status[0].args).toEqual({ external_id: "application", status: "submitted", submitted_at: Date.parse("2026-11-07T01:02:03.000Z") });
 	});
 
-	it("a CV failure never blocks the Jobs mirror or tailoring, is shown in health, and is retried by its own sweep", async () => {
+	it("a CV failure never blocks tailoring, is shown in health, and is retried by its own sweep", async () => {
 		cvOutcome = { ok: false, reason: "failed", detail: "CV is down" };
 		await readyApplication();
-		expect(cvRow()).toMatchObject({ k: null, jk: "tailor-run|materials_ready" });
+		expect(cvRow()).toMatchObject({ k: null });
 		expect(cvRow().e).toContain("CV is down");
 		const health = await pipelineHealth(env(), "owner", { scouts: [], tailors: ["tailor"], runners: [] }, [], Date.now());
 		expect(health.problems.map((p) => p.code)).toContain("cv_sync_failing");
-		expect(health.problems.map((p) => p.code)).not.toContain("jobs_sync_failing");
 		d1.exec(`UPDATE job_applications SET updated_at = ${Date.now()}`);
 		cvOutcome = { ok: true };
 		expect(await syncPendingToCv(env(), Date.now() + 1000)).toBe(0); // backed off
-		expect(await syncPendingToCv(env(), Date.now() + JOBS_SYNC_RETRY_MS + 1000)).toBe(1);
+		expect(await syncPendingToCv(env(), Date.now() + CV_SYNC_RETRY_MS + 1000)).toBe(1);
 		expect(cvRow()).toMatchObject({ k: "tailor-run|materials_ready", e: null });
 	});
 
@@ -285,41 +181,14 @@ describe("#1624: tailoring completion and Runner outcomes -> CV save_document / 
 	});
 });
 
-describe("#1631 / #1624: a lead with no URL cannot be saved to Jobs, and says so", () => {
-	const row = () => d1.sqlite.prepare("SELECT jobs_synced_key AS k, jobs_sync_error AS e, jobs_sync_at AS at, cv_synced_key AS ck, cv_sync_error AS ce FROM job_applications WHERE id='application'").get() as { k: string | null; e: string | null; at: number | null; ck: string | null; ce: string | null };
-	const noUrl = () => d1.exec(`UPDATE job_applications SET lead = '{"lead":{"title":"Engineer","company":"Acme","location":"Melbourne"}}' WHERE id='application'`);
-
-	it("makes no save_tailored_application call and records a distinct no_url error; the CV mirror is unaffected", async () => {
-		noUrl();
+describe("#1769: the Jobs app receives no application data", () => {
+	it("makes no Jobs tool call across tailoring and an archive, even for a lead with no URL", async () => {
+		d1.exec(`UPDATE job_applications SET lead = '{"lead":{"title":"Engineer","company":"Acme"}}' WHERE id='application'`);
 		await readyApplication();
-		expect(calls.filter((c) => c.tool === "save_tailored_application")).toHaveLength(0);
-		expect(calls).toHaveLength(0);
-		expect(row().k).toBeNull();
-		expect(row().e).toContain("no_url:");
-		expect(row().e).toContain("source_url");
-		expect(row().at).not.toBeNull();
-		// CV takes job_url as optional, so the documents still copy.
-		expect(cvCalls.map((c) => c.tool)).toContain("save_document");
-		expect(row()).toMatchObject({ ck: "tailor-run|materials_ready", ce: null });
-	});
-
-	it("the sweep does not loop on it; correcting the lead and syncing again saves it and clears the error", async () => {
-		noUrl();
-		await readyApplication();
-		d1.exec(`UPDATE job_applications SET updated_at = ${Date.now()}`);
-		expect(await syncPendingToJobs(env(), Date.now() + JOBS_SYNC_RETRY_MS + 1000)).toBe(0);
-		expect(calls).toHaveLength(0);
-		d1.exec(`UPDATE job_applications SET lead = '{"leadUrl":"https://jobs.example.com/job","lead":{"title":"Engineer","company":"Acme"}}'`);
-		await syncApplicationToJobs(env(), "owner", "application");
-		expect(calls.map((c) => c.tool)).toEqual(["save_tailored_application"]);
-		expect(calls[0].args.source_url).toBe("https://jobs.example.com/job");
-		expect(row()).toMatchObject({ k: "tailor-run|materials_ready", e: null });
-	});
-
-	it("an empty leadUrl falls through to the lead's own url instead of being sent as an empty string", async () => {
-		d1.exec(`UPDATE job_applications SET lead = '{"leadUrl":"  ","lead":{"title":"Engineer","company":"Acme","url":"https://jobs.example.com/inner"}}' WHERE id='application'`);
-		await readyApplication();
-		expect(calls[0].args.source_url).toBe("https://jobs.example.com/inner");
+		const get = async () => (await d1.DB.prepare("SELECT id, status, state_version AS stateVersion FROM job_applications WHERE id='application'").first()) as never;
+		await moveApplication(env(), await get(), "owner", { to: "archived", actor: "owner", actorInstanceId: "tailor", reason: "not_interested" }, 3000);
+		expect(cvCalls.map((c) => c.tool)).toContain("save_document"); // CV takes job_url as optional, so the documents still copy
+		expect(calls).toEqual([]);
 	});
 });
 
@@ -330,33 +199,6 @@ describe("synthetic: write, then read back through the app's own read tool", () 
 		await moveApplication(env(), await get(), "owner", { to: "filling", actor: "runner", actorInstanceId: "apply", runId: "fill", bindRun: "fill" }, 3000);
 		await moveApplication(env(), await get(), "owner", { to: "submitted", actor: "runner", actorInstanceId: "apply", runId: "fill", expectRun: "fill", submitted: { at: "2026-11-07T01:02:03.000Z", url: "https://jobs.example.com/done" } }, 4000);
 	};
-
-	it("synthetic: Jobs save_tailored_application + set_tailored_status, then get_my_tailored returns what was written", async () => {
-		fake = true;
-		await readyApplication();
-		await submit();
-
-		// Materials ready saves once; the submit re-saves (which keeps the status) and then sets it.
-		expect(calls.map((c) => c.tool)).toEqual(["save_tailored_application", "save_tailored_application", "set_tailored_status"]);
-		expect(calls[0].args).toMatchObject({ external_id: "application", source_url: "https://jobs.example.com/job", title: "Engineer", company_name: "Acme" });
-
-		const read = await callJobsTool(env(), who, "get_my_tailored", { external_id: "application" });
-		expect(read.ok).toBe(true);
-		const [stored] = (read as { data: Row[] }).data;
-		expect(stored).toMatchObject({
-			external_id: "application",
-			source_url: "https://jobs.example.com/job",
-			title: "Engineer",
-			company_name: "Acme",
-			resume_md: "Synthetic resume text\n",
-			cover_letter_md: "Synthetic cover_letter text\n",
-			status: "submitted",
-			submitted_at: Date.parse("2026-11-07T01:02:03.000Z"),
-		});
-		expect(JSON.parse(String(stored.answers))).toEqual([{ question: "Work rights?", answer: "Citizen" }]);
-		// Nothing is held for an application PAGS never sent.
-		expect(await callJobsTool(env(), who, "get_my_tailored", { external_id: "other" })).toEqual({ ok: true, data: "No results found." });
-	});
 
 	it("synthetic: CV save_document + set_document_status, then get_document returns each document that was written", async () => {
 		fake = true;
@@ -382,18 +224,16 @@ describe("synthetic: write, then read back through the app's own read tool", () 
 
 	it("the fakes enforce the published required params, so a write PAGS got wrong would fail here", async () => {
 		fake = true;
-		expect(await callJobsTool(env(), who, "save_tailored_application", { external_id: "x", source_url: "", title: "t", company_name: "c" })).toMatchObject({ ok: false, detail: expect.stringContaining("source_url") });
 		expect(await callAppTool(env(), who, CV_MCP_URL, "save_document", { external_id: "x", kind: "resume", company: "c", position: "p" })).toMatchObject({ ok: false, detail: expect.stringContaining("content_md") });
 	});
 });
 
 describe("PAGS keeps the references to what it sent", () => {
-	it("after a sync the application row holds the Jobs and CV keys and times, and the exact stored documents' receipts", async () => {
+	it("after a sync the application row holds the CV key and times, and the exact stored documents' receipts", async () => {
 		fake = true;
 		await readyApplication();
-		const r = () => d1.sqlite.prepare("SELECT jobs_synced_key AS jk, jobs_sync_at AS jat, jobs_sync_error AS je, cv_synced_key AS ck, cv_sync_at AS cat, cv_sync_error AS ce, tailoring_run_id AS run FROM job_applications WHERE id='application'").get() as Record<string, unknown>;
-		expect(r()).toMatchObject({ jk: "tailor-run|materials_ready", je: null, ck: "tailor-run|materials_ready", ce: null, run: "tailor-run" });
-		expect(typeof r().jat).toBe("number");
+		const r = () => d1.sqlite.prepare("SELECT cv_synced_key AS ck, cv_sync_at AS cat, cv_sync_error AS ce, tailoring_run_id AS run FROM job_applications WHERE id='application'").get() as Record<string, unknown>;
+		expect(r()).toMatchObject({ ck: "tailor-run|materials_ready", ce: null, run: "tailor-run" });
 		expect(typeof r().cat).toBe("number");
 
 		// The sha-pinned receipts the Runner verifies are untouched by the mirrors: one per role, with a hash and a size.
@@ -407,6 +247,6 @@ describe("PAGS keeps the references to what it sent", () => {
 		// A later state moves the keys forward and keeps the run reference.
 		const get = async () => (await d1.DB.prepare("SELECT id, status, state_version AS stateVersion FROM job_applications WHERE id='application'").first()) as never;
 		await moveApplication(env(), await get(), "owner", { to: "archived", actor: "owner", actorInstanceId: "tailor", reason: "not_interested" }, 3000);
-		expect(r()).toMatchObject({ jk: "tailor-run|archived", ck: "tailor-run|archived", run: "tailor-run" });
+		expect(r()).toMatchObject({ ck: "tailor-run|archived", run: "tailor-run" });
 	});
 });

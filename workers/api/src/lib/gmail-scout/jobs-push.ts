@@ -3,16 +3,18 @@
  * to remember to. Runs after a scan, a browser verification and a triage, through the Scout's own MCP
  * grants (see lib/jobs-app.ts):
  *
- *   - `submit_leads` once per lead (`jobs_pushed_at`), carrying `external_id` (the PAGS lead id), location,
- *     verification state and the owner's decision;
- *   - `update_my_lead` whenever those tracked values later change (`jobs_synced_key` is the last state Jobs
- *     has) — a verification outcome, a triage decision, a reason there is no original;
+ *   - `submit_leads` once per lead (`jobs_pushed_at`), carrying location and verification state;
+ *   - `update_my_lead` whenever those posting facts later change (`jobs_synced_key` is the last state Jobs
+ *     has) — a verification outcome (live / expired), a reason there is no original;
  *   - `get_my_lead_by_url` then `publish_lead` once the browser verification recorded the ORIGINAL posting
  *     behind a board ad (`verification.original_url`), stamped `jobs_published_at`.
  *
  * Retry is implicit: each stamp is written only after Jobs accepted that step, so anything not yet stamped
  * is simply sent again the next time this runs. Jobs also dedupes on `source_url`. Nothing here throws — a
  * Jobs problem must never fail a scan, a verification or a triage.
+ *
+ * Jobs holds postings only (#1769, cv#6): the owner's triage `decision` and the PAGS lead id (`external_id`)
+ * are personal application state, which belongs to the CV app, so neither is ever sent.
  */
 import type { Env } from "../../types.js";
 import { callJobsTool } from "../jobs-app.js";
@@ -37,11 +39,8 @@ export interface JobsLead {
 	country: "AU";
 	location?: string;
 	seen_at?: number;
-	/** The PAGS lead id (#1607). */
-	external_id?: string;
 	verification_state?: "live" | "expired" | "unverifiable";
 	verified_at?: number;
-	decision?: "pending" | "apply" | "skip" | "archived";
 }
 
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -49,18 +48,15 @@ const record = (v: unknown): Record<string, unknown> => (v && typeof v === "obje
 
 /** The lead's verification as Jobs names it: PAGS `live` / `unavailable` / `unverifiable`; anything else is not yet a verdict. */
 const VERIFICATION_STATE: Record<string, JobsLead["verification_state"]> = { live: "live", unavailable: "expired", unverifiable: "unverifiable" };
-/** The owner's triage as Jobs names it. A deferral is still undecided. */
-const DECISION: Record<string, JobsLead["decision"]> = { apply_requested: "apply", tailoring: "apply", skipped: "skip", archived: "archived" };
 
-/** The tracked values Jobs holds for a lead besides its identity: sent with `submit_leads`, kept current with `update_my_lead`. */
-function tracking(data: Record<string, unknown>): Pick<JobsLead, "verification_state" | "verified_at" | "decision"> {
+/** The posting facts Jobs holds for a lead besides its identity: sent with `submit_leads`, kept current with `update_my_lead`. */
+function tracking(data: Record<string, unknown>): Pick<JobsLead, "verification_state" | "verified_at"> {
 	const v = record(data.verification);
 	const state = VERIFICATION_STATE[text(v.state)];
 	const checked = Date.parse(text(v.checked_at));
 	return {
 		...(state ? { verification_state: state } : {}),
 		...(state && Number.isFinite(checked) && checked > 0 ? { verified_at: checked } : {}),
-		decision: DECISION[text(data.status)] ?? "pending",
 	};
 }
 
@@ -75,7 +71,7 @@ function noOriginalReason(data: Record<string, unknown>): string | undefined {
 }
 
 /** A stored Scout lead as `submit_leads` takes it, or null when it lacks what Jobs requires. */
-export function toJobsLead(data: Record<string, unknown>, now = Date.now(), externalId?: string): JobsLead | null {
+export function toJobsLead(data: Record<string, unknown>, now = Date.now()): JobsLead | null {
 	const sourceUrl = jobPostingIdentity(text(data.url))?.url;
 	// "Senior Engineer - Melbourne, VIC, AU" -> "Senior Engineer"; the place goes to `location` when the lead has none.
 	const rawTitle = text(data.title);
@@ -100,7 +96,6 @@ export function toJobsLead(data: Record<string, unknown>, now = Date.now(), exte
 		country: "AU",
 		...(location ? { location } : {}),
 		...(Number.isFinite(seen) && seen >= 1e12 && seen <= now + 300_000 ? { seen_at: seen } : {}),
-		...(externalId && externalId.length <= 200 ? { external_id: externalId } : {}),
 		...tracking(data),
 	};
 }
@@ -111,11 +106,11 @@ const stamp = (env: Env, instanceId: string, id: string, data: Record<string, un
 		.fetch(new Request(`https://agent/collections/job_leads/records/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data }) }))
 		.catch(() => undefined);
 
-/** What Jobs should hold for a lead's tracked values; a change from `jobs_synced_key` is an `update_my_lead`. */
+/** What Jobs should hold for a lead's posting facts; a change from `jobs_synced_key` is an `update_my_lead`. */
 function trackedState(lead: JobsLead, data: Record<string, unknown>, submitted = false) {
 	// `submit_leads` has no no_original_reason: a lead just submitted still owes Jobs that one, via update_my_lead.
 	const reason = submitted ? undefined : noOriginalReason(data);
-	return { ...(lead.location ? { location: lead.location } : {}), ...(lead.verification_state ? { verification_state: lead.verification_state } : {}), ...(lead.verified_at ? { verified_at: lead.verified_at } : {}), decision: lead.decision, ...(reason ? { no_original_reason: reason } : {}) };
+	return { ...(lead.location ? { location: lead.location } : {}), ...(lead.verification_state ? { verification_state: lead.verification_state } : {}), ...(lead.verified_at ? { verified_at: lead.verified_at } : {}), ...(reason ? { no_original_reason: reason } : {}) };
 }
 
 /**
@@ -171,7 +166,7 @@ export async function pushScoutLeadsToJobs(env: Env, instanceId: string, userId:
 		const records = (await read()).flatMap((r) => (r.id && r.data && (!onlyLeadId || r.id === onlyLeadId) ? [{ id: r.id, data: r.data }] : []));
 		const pending = records.flatMap((r) => {
 			if (r.data.jobs_pushed_at || NOT_PUSHED_STATUSES.has(text(r.data.status))) return [];
-			const lead = toJobsLead(r.data, Date.now(), r.id);
+			const lead = toJobsLead(r.data, Date.now());
 			return lead ? [{ id: r.id, lead, data: r.data }] : [];
 		});
 		let sent = 0;
@@ -200,13 +195,13 @@ export async function pushScoutLeadsToJobs(env: Env, instanceId: string, userId:
 		let budget = JOBS_UPDATE_BUDGET;
 		for (const r of records) {
 			if (!r.data.jobs_pushed_at || budget <= 0) continue;
-			const lead = toJobsLead(r.data, Date.now(), r.id);
+			const lead = toJobsLead(r.data, Date.now());
 			if (!lead) continue;
 			const state = trackedState(lead, r.data);
 			const key = JSON.stringify(state);
 			if (key !== r.data.jobs_synced_key) {
 				budget--;
-				const out = await callJobsTool(env, who, "update_my_lead", { source_url: lead.source_url, external_id: r.id, ...state });
+				const out = await callJobsTool(env, who, "update_my_lead", { source_url: lead.source_url, ...state });
 				if (out.ok) await stamp(env, instanceId, r.id, { jobs_synced_key: key });
 				else if (out.reason === "failed") await failed(env, userId, instanceId, "update_my_lead_failed", out.detail);
 			}

@@ -1,6 +1,6 @@
 /**
  * #1607: a verified-live board lead gets its ORIGINAL posting from the Apply link, published to the Jobs app; a lead
- * with none asks the Original Finder; Jobs keeps the lead's location, verification and decision. Over the real schema
+ * with none asks the Original Finder; Jobs keeps the lead's location and verification (never the owner's decision, #1769). Over the real schema
  * and the real verification route; faked: the browser run, the Jobs MCP tools and the connection outbox.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -130,13 +130,15 @@ describe("the objective asks for the original behind the Apply link, read-only (
 });
 
 describe("an external Apply link records the original and publishes it (#1607)", () => {
-	it("records original_url/host/description on the lead, submits it with location + external_id, then get_my_lead_by_url and publish_lead", async () => {
+	it("records original_url/host/description on the lead, submits it with location (no external_id, no decision), then get_my_lead_by_url and publish_lead", async () => {
 		await verify([board(), landing()]);
 		expect(lead().status).toBe("new");
 		expect(verification()).toMatchObject({ state: "live", original: "external", original_url: ATS, original_host: "careers.smartrecruiters.com", original_description: expect.stringContaining("CI/CD and Kubernetes"), title: SEEK_TITLE });
 
 		const submitted = JSON.parse(tools("submit_leads")[0].args.leads as string)[0];
-		expect(submitted).toMatchObject({ source_url: SEEK, external_id: "lead-1", location: "Richmond, Melbourne VIC", verification_state: "live", decision: "pending" });
+		expect(submitted).toMatchObject({ source_url: SEEK, location: "Richmond, Melbourne VIC", verification_state: "live" });
+		expect(submitted).not.toHaveProperty("decision");
+		expect(submitted).not.toHaveProperty("external_id");
 		expect(submitted.verified_at).toBeGreaterThan(0);
 		expect(tools("get_my_lead_by_url")[0].args).toEqual({ source_url: SEEK });
 		expect(tools("publish_lead")).toHaveLength(1);
@@ -240,26 +242,14 @@ describe("Jobs is never in the way (#1607)", () => {
 	});
 });
 
-describe("the owner's triage reaches the Jobs lead (#1607)", () => {
+describe("the owner's triage never reaches the Jobs lead (#1769)", () => {
 	const triage = (action: string) => runJobLeadTriage(env, "s1", "u1", "lead-1", { action });
 
-	it.each([
-		["skip", "skip"],
-		["archive", "archived"],
-	])("%s sets decision %s on the Jobs lead, keyed by the same URL and external_id", async (action, decision) => {
+	it.each(["skip", "archive", "apply"])("%s makes no Jobs call: the decision is personal state, not a posting fact", async (action) => {
 		await verify([board(), landing()]);
 		jobs.calls.length = 0;
 		expect((await triage(action)).status).toBe(200);
-		const update = tools("update_my_lead").at(-1);
-		expect(update?.args).toMatchObject({ source_url: SEEK, external_id: "lead-1", decision });
-		expect(lead().jobs_synced_key).toContain(`"decision":"${decision}"`);
-	});
-
-	it("an Apply decision is `apply`", async () => {
-		await verify([board(), landing()]);
-		jobs.calls.length = 0;
-		await triage("apply");
-		expect(tools("update_my_lead").at(-1)?.args).toMatchObject({ decision: "apply" });
+		expect(jobs.calls).toEqual([]);
 	});
 
 	it("a Jobs failure on the triage push does not fail the triage", async () => {

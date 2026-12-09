@@ -1,6 +1,6 @@
 /**
  * Server-side calls to the owner's ProAppStore apps over their MCP endpoints: the Jobs app
- * (jobs.proappstore.online, #1586, #1587) and the CV app (cv.proappstore.online, #1624).
+ * (jobs.proappstore.online, #1587: postings only, #1769) and the CV app (cv.proappstore.online, #1624).
  *
  * This is the same outbound path a model's `mcp_call_tool` takes, run by the platform instead of by a
  * prompt: `runRegistryTool("mcp_call_tool")` applies the per-(instance, endpoint, tool) grant, the
