@@ -329,7 +329,7 @@ and pass `confirm_full_browser_tools: "full_playwright_v1"` only with owner acce
 Native unsafe code is not sandboxed and can access runner-machine files, processes and network;
 it can bypass website, masking and no-submit controls. Never promise that full-mode fill-only
 or read-only instructions prevent real effects. Accepting tool risks does not authorize intentional
-submission: auto-submit uses its separate `confirm: "auto_submit_real_submissions"`.
+submission: auto-submit cannot be enabled through this tool (#1771); it is the Jobs app's owner-only rule.
 Acceptance identity/time/instance are server-owned. Disabling clears it and invalidates queued
 full-tool runs; active runs retain frozen policy until stopped. A missing observed submit event
 is not proof that nothing was submitted; use the run's `submissionVerification` evidence.

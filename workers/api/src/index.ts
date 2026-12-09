@@ -95,6 +95,7 @@ import { pruneExpiredLocalBrowserTraces } from "./lib/local-browser/store.js";
 import { sweepExpiredBrowserArtifacts } from "./lib/browser-artifacts.js";
 import { syncActiveTailorRuns } from "./lib/local-artifact/tailor.js";
 import { syncJobsTailorRuns } from "./lib/application-pipeline/jobs-tailor.js";
+import { syncJobsRunnerRuns } from "./lib/application-pipeline/jobs-runner.js";
 import { setApplicationMirror } from "./lib/local-artifact/store.js";
 import { syncApplicationToCv, syncPendingToCv } from "./lib/cv-documents.js";
 import { syncActiveApplyReconciliations, syncActiveApplyRuns } from "./lib/local-apply/apply.js";
@@ -473,6 +474,8 @@ export default {
 		ctx.waitUntil(syncActiveTailorRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:application-tailor", method: "CRON" })));
 		// #1770: the same pull for Tailor runs that took their work from the Jobs queue; it also keeps their leases.
 		ctx.waitUntil(syncJobsTailorRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:jobs-tailor", method: "CRON" })));
+		// #1771: and for Runner fills that took their work from the Jobs queue; it also keeps their leases and answers their submit claims.
+		ctx.waitUntil(syncJobsRunnerRuns(env).catch((err) => logUnhandled(env, err, { path: "scheduled:jobs-runner", method: "CRON" })));
 		// #1624: the same backstop for the owner's CV app.
 		ctx.waitUntil(syncPendingToCv(env).catch((err) => logUnhandled(env, err, { path: "scheduled:cv-documents-sync", method: "CRON" })));
 		// The same pull for Application Runner fills (#957).

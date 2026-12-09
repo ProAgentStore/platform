@@ -350,18 +350,13 @@ describe("#953: Scout → Connection → Application Runner → status writeback
 });
 
 describe("#953: the submission policy", () => {
-	it("auto-submit cannot be enabled until a profile and an explicit submission policy exist", async () => {
+	it("auto-submit cannot be enabled on the Runner: it is the Jobs app's rule (#1771)", async () => {
 		const bare = await call("PUT", "/ap/application-runner/settings", { autoSubmit: { enabled: true } });
 		expect(bare.status).toBe(400);
-		expect(bare.body.error).toMatch(/approved role.*allowed site.*daily cap/);
-		const noProfile = await call("PUT", "/ap/application-runner/settings", { sources: { profile: null }, allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 1 } });
-		expect(noProfile.status).toBe(400);
-		expect(noProfile.body.error).toMatch(/profile source/);
-		const ok = await call("PUT", "/ap/application-runner/settings", { allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 1 }, acknowledgeRealSubmissions: true });
-		expect(ok.status).toBe(200);
-		expect(ok.body.settings.autoSubmit).toMatchObject({ enabled: true, roles: ["engineer"], dailyCap: 1 });
-		// And with it enabled, the one thing that turns it off again is the owner.
-		expect((await call("PUT", "/ap/application-runner/settings", { autoSubmit: { enabled: false } })).body.settings.autoSubmit.enabled).toBe(false);
+		expect(bare.body.error).toMatch(/Jobs app/);
+		const full = await call("PUT", "/ap/application-runner/settings", { allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 1 }, acknowledgeRealSubmissions: true });
+		expect(full.status).toBe(400);
+		expect((await call("GET", "/ap/application-runner/settings")).body.settings.autoSubmit.enabled).toBe(false);
 	});
 });
 

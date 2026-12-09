@@ -898,7 +898,6 @@ export interface ApplicationQueueView {
 	pipeline: { scouts: string[]; tailors: string[]; runners: string[] };
 	items: ApplicationQueueItem[];
 	counts: Record<ApplicationQueueStatus, number>;
-	limits: Array<{ runnerInstanceId: string; autoSubmitEnabled: boolean; dailyCap: number; usedToday: number; remaining: number }>;
 	connections: Array<{ id: string; eventType: string; sourceInstanceId: string; targetInstanceId: string; action: string; enabled: boolean; pending: number; delivered: number; dead: number }>;
 	notes: string[];
 	/** #1022 — absent on an older API. */
@@ -958,7 +957,7 @@ export interface ApplicationRunnerSettingsView {
 		maxActions: number;
 		signInEmail: string | null; // #1106: the SEEK account's address, for the email-code sign-in
 		accountCreation?: boolean; // Legacy saved flag; #1422 retired its executor. Does not enable registration or recovery.
-		autoSubmit: { enabled: boolean; roles: string[]; locations: string[]; exclude: string[]; minSalary: number | null; dailyCap: number; acknowledgedAt?: string | null }; // acknowledgedAt (#1039): server-set when the owner acknowledged real submissions
+		autoSubmit: { roles: string[]; locations: string[]; exclude: string[] }; // the Original Finder's fallback scope; auto-submit itself is the Jobs app's (#1771)
 	};
 	toolAccessDisclosure?: { revision: "full_playwright_v1"; title: string; risks: string[] };
 	error?: string;

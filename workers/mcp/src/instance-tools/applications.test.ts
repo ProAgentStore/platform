@@ -346,7 +346,7 @@ describe("the Runner's submission policy over MCP (#953)", () => {
 		await call("set_application_runner_settings", args);
 		expect(seen).toEqual([{ url: "https://api.test/v1/instances/ap/application-runner/settings", method: "PUT", body: { escalationLevel, model: "gpt-6-astra", reasoningEffort: "high" } }]);
 		const out = await call("set_application_runner_settings", { instance_id: "ap", settings: { escalationLevel, autoSubmit: { enabled: true } } });
-		expect(out).toMatch(/auto_submit_real_submissions/);
+		expect(out).toMatch(/Jobs app/);
 		expect(seen).toHaveLength(1);
 	});
 
@@ -376,25 +376,12 @@ describe("the Runner's submission policy over MCP (#953)", () => {
 		]);
 	});
 
-	// #1039: the MCP counterpart of the console's confirmation dialog.
-	it("enabling auto-submit without the confirmation is refused, and nothing is sent", async () => {
+	// #1771: auto-submit is the Jobs app's rule; the Runner can no longer be told to enable it.
+	it("enabling auto-submit is refused whatever confirmation comes with it, and nothing is sent", async () => {
 		const { seen, call } = tools();
-		const out = await call("set_application_runner_settings", { instance_id: "ap", settings: { autoSubmit: { enabled: true } } });
-		expect(out).toMatch(/auto_submit_real_submissions/);
-		expect(seen).toEqual([]);
-		expect(await call("set_application_runner_settings", { instance_id: "ap", settings: { autoSubmit: { enabled: true } }, confirm: "yes" })).toMatch(/auto_submit_real_submissions/);
-		expect(seen).toEqual([]);
-	});
-
-	it("with confirm: \"auto_submit_real_submissions\" it passes the acknowledgement through", async () => {
-		const { seen, call } = tools();
-		await call("set_application_runner_settings", { instance_id: "ap", settings: { autoSubmit: { enabled: true, roles: ["engineer"] } }, confirm: "auto_submit_real_submissions" });
-		expect(seen).toEqual([{ url: "https://api.test/v1/instances/ap/application-runner/settings", method: "PUT", body: { autoSubmit: { enabled: true, roles: ["engineer"] }, acknowledgeRealSubmissions: true } }]);
-	});
-
-	it("a dry run of enabling says submissions are real, without contacting the API", async () => {
-		const { seen, call } = tools();
-		expect(await call("set_application_runner_settings", { instance_id: "ap", settings: { autoSubmit: { enabled: true } }, dry_run: true })).toMatch(/submitted for real.*cannot be undone/);
+		for (const extra of [{}, { confirm: "yes" }, { confirm: "auto_submit_real_submissions" }, { dry_run: true }]) {
+			expect(await call("set_application_runner_settings", { instance_id: "ap", settings: { autoSubmit: { enabled: true, roles: ["engineer"] } }, ...extra })).toMatch(/Jobs app/);
+		}
 		expect(seen).toEqual([]);
 	});
 });
@@ -488,14 +475,12 @@ describe("full browser tool acceptance (#1532)", () => {
 		await call("set_application_runner_settings", { instance_id: "r1", settings: { toolAccess: "full" }, confirm_full_browser_tools: "full_playwright_v1" });
 		expect(seen).toEqual([{ url: "https://api.test/v1/instances/r1/application-runner/settings", method: "PUT", body: { toolAccess: "full", acknowledgeFullBrowserTools: "full_playwright_v1" } }]);
 	});
-	it("requires both independent acknowledgements when both policies are enabled", async () => {
+	it("full tools still need their own acceptance, and auto-submit cannot ride along", async () => {
 		const { seen, call } = tools();
 		const args = { instance_id: "r1", settings: { toolAccess: "full", autoSubmit: { enabled: true } } };
-		expect(await call("set_application_runner_settings", { ...args, confirm_full_browser_tools: "full_playwright_v1" })).toContain('confirm="auto_submit_real_submissions"');
-		expect(await call("set_application_runner_settings", { ...args, confirm: "auto_submit_real_submissions" })).toContain('confirm_full_browser_tools="full_playwright_v1"');
+		expect(await call("set_application_runner_settings", { ...args, confirm_full_browser_tools: "full_playwright_v1", confirm: "auto_submit_real_submissions" })).toMatch(/Jobs app/);
+		expect(await call("set_application_runner_settings", { instance_id: "r1", settings: { toolAccess: "full" } })).toContain('confirm_full_browser_tools="full_playwright_v1"');
 		expect(seen).toEqual([]);
-		await call("set_application_runner_settings", { ...args, confirm: "auto_submit_real_submissions", confirm_full_browser_tools: "full_playwright_v1" });
-		expect(seen[0].body).toEqual({ ...args.settings, acknowledgeRealSubmissions: true, acknowledgeFullBrowserTools: "full_playwright_v1" });
 	});
 	it("disables without acknowledgement and does not manufacture an acceptance receipt", async () => {
 		const { seen, call } = tools();

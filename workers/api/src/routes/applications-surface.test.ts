@@ -14,6 +14,8 @@ import { JOB_LEAD_APPLY_EVENT } from "../lib/job-lead-triage.js";
 import { RECONCILE_LIMIT } from "../lib/applications/application-board.js";
 import { markDecisionsApplied, pendingAnswersFor } from "../lib/owner-decisions.js";
 import type { Env } from "../types.js";
+import { patchInstanceConfig } from "../lib/instance-config.js";
+import { RUNNER_DEFAULTS, RUNNER_SETTINGS_KEY, mergeRunnerSettings } from "../lib/local-apply/policy.js";
 
 vi.mock("../lib/auth.js", async () => {
 	const actual = await vi.importActual<typeof import("../lib/auth.js")>("../lib/auth.js");
@@ -475,7 +477,10 @@ describe("no submit path under the default fill-and-review policy", () => {
 	});
 
 	it("offers the final-submit control only when the policy allows it — and request_review still never submits", async () => {
-		await call("PUT", "/ap/application-runner/settings", { allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 2 }, acknowledgeRealSubmissions: true });
+		// Standing auto-submit cannot be switched on through the route any more (#1771); the legacy gate still honours a stored policy.
+		const merged = mergeRunnerSettings(RUNNER_DEFAULTS, { allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 2 } });
+		if ("error" in merged) throw new Error(merged.error);
+		await patchInstanceConfig(env(), "ap", "u1", RUNNER_SETTINGS_KEY, { ...merged.settings, autoSubmit: { ...merged.settings.autoSubmit, acknowledgedAt: "2026-10-07T00:00:00.000Z" } });
 		readyApp("f2");
 		readyApp("f3");
 		const q = await call("GET", "/t1/application-queue");

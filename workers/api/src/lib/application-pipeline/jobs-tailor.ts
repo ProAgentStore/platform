@@ -35,19 +35,19 @@ import { effectiveTailorSettings, sourcesOf, TAILOR_SETTINGS_KEY } from "../loca
 import { ownerAnswersFor, startTailoring, uploadedSourcesRunnerProblem, LOST_RUNNER_GRACE_MS } from "../local-artifact/tailor.js";
 
 export const TAILOR_AGENT_LABEL = "pags-tailor";
-const LEASE_SECONDS = 900;
+export const LEASE_SECONDS = 900;
 /** Renewed well inside the lease, so a missed sweep or two never lets it lapse. */
-const RENEW_EVERY_MS = 4 * 60_000;
+export const RENEW_EVERY_MS = 4 * 60_000;
 /** After the Jobs or CV app failed, the next tick waits this long instead of claiming and releasing again. */
-const OUTAGE_BACKOFF_MS = 10 * 60_000;
+export const OUTAGE_BACKOFF_MS = 10 * 60_000;
 
-type Who = { userId: string; instanceId: string };
-type Rec = Record<string, unknown>;
-const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-const rec = (v: unknown): Rec => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {});
+export type Who = { userId: string; instanceId: string };
+export type Rec = Record<string, unknown>;
+export const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+export const rec = (v: unknown): Rec => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {});
 /** The rows of a Jobs or CV query/batch answer: the MCP server answers a JSON array of rows, "No results found." for none. */
-const rowsOf = (data: unknown): Rec[] => (Array.isArray(data) ? data.map(rec) : []);
-const callRows = (r: JobsCallResult): Rec[] => (r.ok ? rowsOf(r.data) : []);
+export const rowsOf = (data: unknown): Rec[] => (Array.isArray(data) ? data.map(rec) : []);
+export const callRows = (r: JobsCallResult): Rec[] => (r.ok ? rowsOf(r.data) : []);
 
 /** The tools the Tailor's pipeline needs, and the endpoint each is granted on. */
 const NEEDED_GRANTS: ReadonlyArray<readonly [string, string]> = [
@@ -58,12 +58,12 @@ const NEEDED_GRANTS: ReadonlyArray<readonly [string, string]> = [
 export type PipelineProblemKind = "missing_grant" | "not_connected" | "jobs_unavailable" | "cv_unavailable" | "runner_incompatible" | "settings_invalid";
 export interface PipelinePause { problem: PipelineProblemKind; detail: string }
 
-async function setProblem(env: Env, who: Who, p: PipelinePause, now: number): Promise<PipelinePause> {
+export async function setProblem(env: Env, who: Who, p: PipelinePause, now: number): Promise<PipelinePause> {
 	await env.DB.prepare("INSERT INTO jobs_pipeline_state (instance_id, user_id, problem, detail, checked_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(instance_id) DO UPDATE SET problem = excluded.problem, detail = excluded.detail, checked_at = excluded.checked_at")
 		.bind(who.instanceId, who.userId, p.problem, clipMarked(p.detail, 500, { within: true }), now).run().catch(() => undefined);
 	return p;
 }
-const clearProblem = (env: Env, who: Who) => env.DB.prepare("DELETE FROM jobs_pipeline_state WHERE instance_id = ?1 AND user_id = ?2").bind(who.instanceId, who.userId).run().catch(() => undefined);
+export const clearProblem = (env: Env, who: Who) => env.DB.prepare("DELETE FROM jobs_pipeline_state WHERE instance_id = ?1 AND user_id = ?2").bind(who.instanceId, who.userId).run().catch(() => undefined);
 
 /** The pipeline problems recorded for this owner's Tailors (pipeline health reads these). */
 export async function jobsPipelineProblems(env: Env, userId: string): Promise<Array<PipelinePause & { instanceId: string }>> {
@@ -83,7 +83,7 @@ export async function pipelineGrantProblem(env: Env, who: Who): Promise<Pipeline
 	return null;
 }
 
-const failedWith = (r: Extract<JobsCallResult, { ok: false }>, app: "jobs" | "cv"): PipelinePause => ({ problem: r.reason === "failed" ? (app === "jobs" ? "jobs_unavailable" : "cv_unavailable") : "missing_grant", detail: `${app}: ${r.detail}` });
+export const failedWith = (r: Extract<JobsCallResult, { ok: false }>, app: "jobs" | "cv"): PipelinePause => ({ problem: r.reason === "failed" ? (app === "jobs" ? "jobs_unavailable" : "cv_unavailable") : "missing_grant", detail: `${app}: ${r.detail}` });
 
 type Tick =
 	| { outcome: "paused"; problem: PipelineProblemKind; detail: string }
@@ -92,8 +92,10 @@ type Tick =
 /** `summary` is the one line the trigger's event log shows. */
 export type JobsTailorTick = Tick & { summary: string };
 
-const releaseApp = (env: Env, who: Who, applicationId: string, leaseId: string, outcome: "done" | "requeue" | "failed", note?: string) =>
-	callAppTool(env, who, JOBS_MCP_URL, "release_application", { application_id: applicationId, lease_id: leaseId, outcome, agent_label: TAILOR_AGENT_LABEL, ...(note ? { note: clipMarked(note, 2000, { within: true }) } : {}) });
+/** Hand a leased application back to Jobs (shared with the Runner, which labels its own writes). */
+export const releaseLeasedApplication = (env: Env, who: Who, label: string, applicationId: string, leaseId: string, outcome: "done" | "requeue" | "failed", note?: string) =>
+	callAppTool(env, who, JOBS_MCP_URL, "release_application", { application_id: applicationId, lease_id: leaseId, outcome, agent_label: label, ...(note ? { note: clipMarked(note, 2000, { within: true }) } : {}) });
+const releaseApp = (env: Env, who: Who, applicationId: string, leaseId: string, outcome: "done" | "requeue" | "failed", note?: string) => releaseLeasedApplication(env, who, TAILOR_AGENT_LABEL, applicationId, leaseId, outcome, note);
 
 /** The posting Jobs holds, as the runner's lead. Never throws; `error` names why the posting cannot be tailored. */
 function leadFor(app: Rec, now: number): { lead: LocalArtifactLead } | { error: string } {

@@ -477,7 +477,7 @@ export function registerApplicationTools(server: McpServer, ctx: Pick<InstanceTo
 
 	server.tool(
 		"set_application_runner_settings",
-		"Change an Application Runner's handoff and submission policy. Only the fields you pass change. Manual review (fill_and_review) is the default. Auto-submit sends REAL job applications to third-party sites, and a submission cannot be undone: sending autoSubmit.enabled: true requires confirm: \"auto_submit_real_submissions\", which is the owner's acknowledgement of that (#1039), and the server stamps autoSubmit.acknowledgedAt. It is also REFUSED until a profile source, at least one approved role, at least one allowed site and a daily cap of at least 1 exist — and even then each application is submitted only when it matches every rule. Turning it off (enabled: false) needs no confirmation. Full toolAccess exposes the installed Playwright MCP tools, including arbitrary unsafe code with machine files/network/process access: it is not a sandbox and can bypass masking, website and submission controls. Enabling it requires confirm_full_browser_tools: \"full_playwright_v1\" for the owner risk acceptance. Read toolAccessDisclosure from get_application_runner_settings first. Full-tool acceptance does not enable auto-submit, and auto-submit off is not a guarantee of no real actions in full mode. Disabling full tools clears acceptance and invalidates queued full-tool runs; active runs keep their frozen policy until stopped. Never takes a provider API key. Call with dry_run first.",
+		"Change an Application Runner's handoff and submission policy. Only the fields you pass change. Manual review (fill_and_review) is the default. Auto-submit can NO LONGER be enabled on the Runner (#1771): sending autoSubmit.enabled: true is refused. The owner's auto-submit rules, daily cap and approvals live in the Jobs app (owner-only there), and its single-use submit claim decides every submission. Turning a stored legacy policy off (enabled: false) needs no confirmation. Full toolAccess exposes the installed Playwright MCP tools, including arbitrary unsafe code with machine files/network/process access: it is not a sandbox and can bypass masking, website and submission controls. Enabling it requires confirm_full_browser_tools: \"full_playwright_v1\" for the owner risk acceptance. Read toolAccessDisclosure from get_application_runner_settings first. Full-tool acceptance does not enable auto-submit, and auto-submit off is not a guarantee of no real actions in full mode. Disabling full tools clears acceptance and invalidates queued full-tool runs; active runs keep their frozen policy until stopped. Never takes a provider API key. Call with dry_run first.",
 		{
 			...who,
 			settings: z
@@ -523,6 +523,10 @@ export function registerApplicationTools(server: McpServer, ctx: Pick<InstanceTo
 			const denied = await requirePermission(safetyFor(token), "write", "set_application_runner_settings", auditInput);
 			if (denied) return denied;
 			const enabling = (input.settings as { autoSubmit?: { enabled?: unknown } } | undefined)?.autoSubmit?.enabled === true;
+			if (enabling) {
+				await audit(safetyFor(token), { tool: "set_application_runner_settings", action: "denied", reason: "auto_submit_is_jobs_policy", input: auditInput });
+				return text("Error: auto-submit cannot be enabled on the Runner any more. It is the owner's rule in the Jobs app (Profile -> Auto-submit applications, owner-only), claimed there once per submission.");
+			}
 			const fullTools = (input.settings as { toolAccess?: unknown } | undefined)?.toolAccess === "full";
 			if (input.dry_run) {
 				return dryRun(safetyFor(token), "set_application_runner_settings", "change an Application Runner's submission policy", auditInput, {

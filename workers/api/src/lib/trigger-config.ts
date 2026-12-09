@@ -277,7 +277,6 @@ export function validateTriggerConfig(action: TriggerAction, type: TriggerType, 
 		if (action === "run_browse" && !/^https?:\/\//i.test(strValue(raw.url))) problems.push("A scheduled browser run needs a start URL beginning with http:// or https://.");
 		if (action === "run_local_browser" && !strValue(raw.objective)) problems.push("A scheduled research run needs an objective — what it should find.");
 		if (action === "find_original_posting") problems.push("Finding an original posting needs a lead with none, which a schedule cannot supply — connect the Scout's job.lead.original_missing event to this agent instead.");
-		if (action === "start_application_fill") problems.push("Filling needs an application whose materials are ready, which a schedule cannot supply — connect the Tailor's job.application.materials_ready event to this agent instead.");
 	}
 	return problems;
 }

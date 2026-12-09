@@ -277,7 +277,7 @@ Destructive or overwrite-style tools require an exact `confirm` value. By conven
 - `coding_run_abandon`: `confirm: "coding_run_abandon"` (#1709)
 - `coding_worktree_discard`: `confirm: "coding_worktree_discard"` (#1709)
 - `coding_worktree_publish`: `confirm: "coding_worktree_publish"` (#1717)
-- `set_application_runner_settings`: `confirm: "auto_submit_real_submissions"`, and only when enabling auto-submit — the owner's acknowledgement that submissions are real and irreversible (#1039)
+- `set_application_runner_settings`: enabling auto-submit is refused whatever `confirm` carries: it is the owner-only rule in the Jobs app (#1771); a stored legacy policy can still be turned off
 - `remove_repo`: `confirm: "remove_all_repos"`, and only when removing **all** indexed repos
 
 ### Application Runner escalation
@@ -313,7 +313,7 @@ The API records the acceptance revision, owner, instance and time in the read-on
 `toolAccessAcceptance`; callers cannot forge that record. Read the saved settings back.
 Full access requires CLI 0.4.221 or newer and is frozen with its acceptance in each run.
 
-This acceptance is independent of `confirm: "auto_submit_real_submissions"`; changing
+This acceptance is independent of the Jobs app's auto-submit rule; changing
 browser tool access never enables standing auto-submit. Nevertheless, auto-submit off or
 fill-only instructions cannot guarantee no real actions when full tools are enabled.
 To disable full tools, save `{ settings: { toolAccess: "guarded" } }` with the instance ID.

@@ -3,8 +3,6 @@ import MarkdownText from "../components/MarkdownText";
 import { applicationTraceLabel } from "../lib/applicationTrace";
 import RunReplay, { useBrowserArtifacts } from "../components/RunReplay";
 import { replayFrames, SCREENSHOTS_OFF_TEXT } from "../lib/runReplay";
-import { AutoSubmitConfirmDialog, AutoSubmitDangerBanner, ManualReviewBadge } from "../components/AutoSubmitPolicy";
-import { type AutoSubmitAllowance, type AutoSubmitRules, disablePayload, enablePayload, rulesPayload } from "../lib/autoSubmitPolicy";
 import { type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "@proagentstore/sdk/client";
@@ -207,7 +205,7 @@ export function ApplicationsView({ instanceId, isTailor = false, applicationId }
 				void load();
 			} : undefined} />} />}</div>
 
-			{!applicationId && view.pipeline.runners[0] && <SubmissionPolicy runnerId={view.pipeline.runners[0]} allowance={view.limits.find((l) => l.runnerInstanceId === view.pipeline.runners[0])} onChanged={load} />}
+			{!applicationId && view.pipeline.runners[0] && <SubmissionPolicy runnerId={view.pipeline.runners[0]} onChanged={load} />}
 			{handoffOpen && handoff && (
 				<ApplicationHandoffLive
 					instanceId={instanceId}
@@ -250,15 +248,7 @@ function Limits({ view, instanceId, onChanged }: { view: ApplicationQueueView; i
 	};
 	return (
 		<div className="mt-3 flex flex-col gap-1 text-xs text-muted">
-			{view.limits.map((l) => (
-				<span key={l.runnerInstanceId}>
-					{l.autoSubmitEnabled ? (
-						<span className="text-danger font-semibold" data-testid="auto-submit-status-on">⚠ Auto-submit ON — real applications are submitted automatically; {l.remaining} of {l.dailyCap} left today</span>
-					) : (
-						"Auto-submit: off — manual review (every application stops for your review)"
-					)}
-				</span>
-			))}
+			<span data-testid="auto-submit-status">Auto-submit is the Jobs app's rule (Profile → Auto-submit applications); every Jobs submission needs your approval or that rule, claimed once per application.</span>
 			{view.connections.map((c) => (
 				<span key={c.id} className="flex gap-2 items-center flex-wrap">
 					<span>
@@ -519,20 +509,14 @@ function Detail({ instanceId, item, connections, onChanged, actionsRef, live = f
 const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
 
 /**
- * The handoff + submission policy (#953) — the Runner's settings. Manual review (fill-and-review) is
- * the default. Auto-submit is never a checkbox (#1039): it is turned on only through a confirmation
- * that shows the exact rules and requires the owner's acknowledgement that submissions are real and
- * irreversible (the server requires it too, as MCP's set_application_runner_settings does), and while
- * it is on a danger banner offers the one-click way out. The server's refusals are shown as they come.
+ * The Runner's technical settings (#953): tool access, timeouts, escalation, sources and sites. There is no auto-submit
+ * switch here (#1771): the owner's auto-submit rules live in the Jobs app and are checked by its submit claim.
  */
-export function SubmissionPolicy({ runnerId, allowance, onChanged }: { runnerId: string; allowance?: AutoSubmitAllowance | null; onChanged: () => void }) {
+export function SubmissionPolicy({ runnerId, onChanged }: { runnerId: string; onChanged: () => void }) {
 	const [s, setS] = useState<ApplicationRunnerSettingsView["settings"] | null>(null);
-	const [draft, setDraft] = useState({ profile: "", answers: "", signInEmail: "", allowDomains: "", roles: "", locations: "", exclude: "", minSalary: "", dailyCap: "0" });
+	const [draft, setDraft] = useState({ profile: "", answers: "", signInEmail: "", allowDomains: "", roles: "", locations: "", exclude: "" });
 	const [msg, setMsg] = useState("");
 	const [busy, setBusy] = useState(false);
-	const [confirming, setConfirming] = useState(false);
-	const [acknowledged, setAcknowledged] = useState(false);
-	const [confirmError, setConfirmError] = useState("");
 	const [toolDisclosure, setToolDisclosure] = useState<ApplicationRunnerSettingsView["toolAccessDisclosure"]>();
 	const [fullToolsAcknowledged, setFullToolsAcknowledged] = useState(false);
 	const load = useCallback(async () => {
@@ -541,7 +525,7 @@ export function SubmissionPolicy({ runnerId, allowance, onChanged }: { runnerId:
 			setS(v.settings);
 			setToolDisclosure(v.toolAccessDisclosure);
 			const a = v.settings.autoSubmit;
-			setDraft({ profile: v.settings.sources.profile ?? "", answers: v.settings.sources.answers ?? "", signInEmail: v.settings.signInEmail ?? "", allowDomains: v.settings.allowDomains.join(", "), roles: a.roles.join(", "), locations: a.locations.join(", "), exclude: a.exclude.join(", "), minSalary: a.minSalary === null ? "" : String(a.minSalary), dailyCap: String(a.dailyCap) });
+			setDraft({ profile: v.settings.sources.profile ?? "", answers: v.settings.sources.answers ?? "", signInEmail: v.settings.signInEmail ?? "", allowDomains: v.settings.allowDomains.join(", "), roles: a.roles.join(", "), locations: a.locations.join(", "), exclude: a.exclude.join(", ") });
 			if (v.error) setMsg(v.error);
 		} catch (e) {
 			setMsg(e instanceof Error ? e.message : String(e));
@@ -551,15 +535,6 @@ export function SubmissionPolicy({ runnerId, allowance, onChanged }: { runnerId:
 		load();
 	}, [load]);
 	if (!s) return null;
-	const draftRules: AutoSubmitRules = {
-		allowDomains: list(draft.allowDomains),
-		roles: list(draft.roles),
-		locations: list(draft.locations),
-		exclude: list(draft.exclude),
-		minSalary: draft.minSalary.trim() ? Number(draft.minSalary) : null,
-		dailyCap: Number(draft.dailyCap) || 0,
-	};
-	const savedRules: AutoSubmitRules = { allowDomains: s.allowDomains, ...s.autoSubmit };
 	const put = async (body: Record<string, unknown>) => {
 		await api(`/v1/instances/${runnerId}/application-runner/settings`, { method: "PUT", body: JSON.stringify(body) });
 		await load();
@@ -568,7 +543,12 @@ export function SubmissionPolicy({ runnerId, allowance, onChanged }: { runnerId:
 	const save = async () => {
 		setMsg("");
 		try {
-			await put({ ...rulesPayload(draftRules, { profile: draft.profile.trim() || null, answers: draft.answers.trim() || null }), signInEmail: draft.signInEmail.trim() || null });
+			await put({
+				sources: { profile: draft.profile.trim() || null, answers: draft.answers.trim() || null },
+				allowDomains: list(draft.allowDomains),
+				autoSubmit: { roles: list(draft.roles), locations: list(draft.locations), exclude: list(draft.exclude) },
+				signInEmail: draft.signInEmail.trim() || null,
+			});
 			setMsg("Saved.");
 		} catch (e) {
 			setMsg(e instanceof Error ? e.message : String(e));
@@ -615,29 +595,6 @@ export function SubmissionPolicy({ runnerId, allowance, onChanged }: { runnerId:
 			setBusy(false);
 		}
 	};
-	const enable = async () => {
-		setBusy(true);
-		setConfirmError("");
-		try {
-			await put(enablePayload(draftRules));
-			setConfirming(false);
-			setMsg("Auto-submit is on.");
-		} catch (e) {
-			// The server's refusal as it is — a missing prerequisite, or the acknowledgement.
-			setConfirmError(e instanceof Error ? e.message : String(e));
-		}
-		setBusy(false);
-	};
-	const disable = async () => {
-		setBusy(true);
-		try {
-			await put(disablePayload());
-			setMsg(s.toolAccess === "full" ? "Auto-submit is off. Full browser tools can still perform unintended real actions." : "Auto-submit is off. Every application stops for your review.");
-		} catch (e) {
-			setMsg(e instanceof Error ? e.message : String(e));
-		}
-		setBusy(false);
-	};
 	const field = (key: keyof typeof draft, label: string, hint: string) => (
 		<label className="flex flex-col gap-0.5 text-xs">
 			<span className="font-semibold">{label}</span>
@@ -649,48 +606,28 @@ export function SubmissionPolicy({ runnerId, allowance, onChanged }: { runnerId:
 			<ApplicationToolAccessSettings settings={s} disclosure={toolDisclosure} busy={busy} acknowledged={fullToolsAcknowledged} onAcknowledge={setFullToolsAcknowledged} onChange={(body) => void saveToolAccess(body)} />
 			<ApplicationCommandTimeoutSettings key={s.browserCommandTimeoutSeconds ?? 600} value={s.browserCommandTimeoutSeconds} busy={busy} onChange={(body) => void saveCommandTimeout(body)} />
 			<ApplicationEscalationSettings value={s.escalationLevel} fullToolAccess={s.toolAccess === "full"} busy={busy} onChange={(body) => void saveEscalation(body)} />
-			{s.autoSubmit.enabled && <AutoSubmitDangerBanner rules={savedRules} allowance={allowance} onDisable={() => void disable()} busy={busy} />}
 			<div className="flex flex-wrap items-center gap-2 mb-1">
-				<h3 className="text-base font-bold">Submission policy</h3>
-				{!s.autoSubmit.enabled && (s.toolAccess === "full" ? <span className="text-xs font-semibold">Auto-submit off · full tools can still perform real actions</span> : <ManualReviewBadge />)}
+				<h3 className="text-base font-bold">Runner settings</h3>
+				{s.toolAccess === "full" && <span className="text-xs font-semibold">Full tools can perform real actions the submit claim cannot see</span>}
 			</div>
 			<p className="text-sm text-muted mb-2">
-				{s.toolAccess === "full" ? "The model is instructed to respect submission authorization, but arbitrary browser code can perform real actions even with auto-submit off. Full-tool risk acceptance does not enable the standing auto-submit policy." : "By default every application is filled on your machine and stops for your review — nothing is submitted."} Auto-submit applies only to applications that match every rule below, up to the daily cap.
+				{s.toolAccess === "full" ? "The model is instructed to respect submission authorization, but arbitrary browser code can perform real actions even when a submit claim is refused." : "Applications are filled on your machine, and the Runner asks the Jobs app for a single-use claim before every submit — nothing is sent without your approval or your Jobs auto-submit rule."} Auto-submit rules, the daily cap and approvals are in the Jobs app.
 			</p>
 			<div className="grid sm:grid-cols-2 gap-2 mb-2">
 				{field("profile", "Profile file (in your workspace)", "profile.md")}
 				{field("answers", "Answers file (optional)", "answers.md")}
 				{field("signInEmail", "SEEK sign-in email (signs in with the emailed code)", "the address your SEEK account uses")}
-				{field("allowDomains", "Job sites eligible for auto-submit", "boards.greenhouse.io, jobs.lever.co")}
-				{field("roles", "Approved roles", "engineer, developer")}
-				{field("locations", "Approved locations (optional)", "Sydney, Remote")}
-				{field("exclude", "Exclude when the job mentions", "contract, unpaid")}
-				{field("minSalary", "Minimum salary (optional)", "120000")}
-				{field("dailyCap", "Auto-submits per day", "0")}
+				{field("allowDomains", "Extra sites the Runner may visit", "boards.greenhouse.io, jobs.lever.co")}
+				{field("roles", "Roles the Original Finder researches by default", "engineer, developer")}
+				{field("locations", "Locations for the Finder (optional)", "Sydney, Remote")}
+				{field("exclude", "Finder skips leads that mention", "contract, unpaid")}
 			</div>
 			<div className="flex flex-wrap gap-2">
 				<Button size="sm" variant="primary" onClick={save}>
-					Save rules
+					Save settings
 				</Button>
-				{!s.autoSubmit.enabled && (
-					<Button size="sm" variant="danger" onClick={() => { setAcknowledged(false); setConfirmError(""); setConfirming(true); }} data-testid="auto-submit-enable">
-						Enable auto-submit…
-					</Button>
-				)}
 			</div>
 			{msg && <p className="text-sm mt-2 break-words">{msg}</p>}
-			{confirming && (
-				<AutoSubmitConfirmDialog
-					rules={draftRules}
-					allowance={allowance}
-					acknowledged={acknowledged}
-					onAcknowledge={setAcknowledged}
-					onConfirm={() => void enable()}
-					onCancel={() => setConfirming(false)}
-					busy={busy}
-					error={confirmError}
-				/>
-			)}
 		</Card>
 	);
 }

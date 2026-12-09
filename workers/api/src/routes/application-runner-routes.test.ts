@@ -15,6 +15,8 @@ import { realSchemaD1, type RealSchemaD1 } from "../lib/d1-sqlite.js";
 import { JOB_LEAD_APPLY_EVENT, planJobLeadTriage } from "../lib/job-lead-triage.js";
 import type { ApplicationExecutionProjection } from "../lib/applications/execution-projection.js";
 import type { Env } from "../types.js";
+import { patchInstanceConfig } from "../lib/instance-config.js";
+import { RUNNER_DEFAULTS, RUNNER_SETTINGS_KEY, mergeRunnerSettings } from "../lib/local-apply/policy.js";
 
 vi.mock("../lib/auth.js", async () => {
 	const actual = await vi.importActual<typeof import("../lib/auth.js")>("../lib/auth.js");
@@ -115,8 +117,17 @@ function readyApp(id: string, over: { title?: string; url?: string } = {}) {
 		.run();
 	return { eventType: "job.application.materials_ready", eventId: `t1:${id}:1:materials`, applicationId: id, tailorInstanceId: "t1", leadId: id };
 }
-const enableAutoSubmit = (over: Record<string, unknown> = {}) =>
-	call("PUT", "/ap/application-runner/settings", { allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 1, ...over }, acknowledgeRealSubmissions: true });
+/**
+ * Standing auto-submit can no longer be switched on through any surface (#1771): it is the Jobs app's rule. The legacy gate (kept
+ * until #1772 retires the PAGS pipeline) still honours a stored policy, so these fixtures write it where the old route did.
+ */
+const enableAutoSubmit = async (over: Record<string, unknown> = {}) => {
+	const merged = mergeRunnerSettings(RUNNER_DEFAULTS, { allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 1, ...over } });
+	if ("error" in merged) return { status: 400, body: { error: merged.error } };
+	const settings = { ...merged.settings, autoSubmit: { ...merged.settings.autoSubmit, acknowledgedAt: "2026-10-07T00:00:00.000Z" } };
+	await patchInstanceConfig(env(), "ap", "u1", RUNNER_SETTINGS_KEY, settings);
+	return { status: 200, body: { settings } };
+};
 
 describe("explicit owner pause before application control", () => {
 	it.each(["0.4.224", "0.4.225"])("requires a supporting runner and confirmed native settlement (%s)", async version => {
@@ -2695,38 +2706,23 @@ describe("deleting an agent", () => {
 	});
 });
 
-describe("explicit acknowledgement for standing auto-submit (#1039)", () => {
+describe("standing auto-submit is not a Runner setting (#1771)", () => {
 	const policy = { allowDomains: ["example.com"], autoSubmit: { enabled: true, roles: ["engineer"], dailyCap: 1 } };
 
-	it("enabling without acknowledgeRealSubmissions is refused, and nothing is saved", async () => {
-		const res = await call("PUT", "/ap/application-runner/settings", policy);
-		expect(res).toMatchObject({ status: 400, body: { acknowledgementRequired: true, error: expect.stringMatching(/acknowledgeRealSubmissions: true/) } });
+	it("enabling is refused whatever is sent with it, and nothing is saved", async () => {
+		for (const body of [policy, { ...policy, acknowledgeRealSubmissions: true }, { autoSubmit: { enabled: true }, acknowledgeRealSubmissions: true }]) {
+			const res = await call("PUT", "/ap/application-runner/settings", body);
+			expect(res).toMatchObject({ status: 400, body: { error: expect.stringMatching(/Jobs app/) } });
+		}
 		expect((await call("GET", "/ap/application-runner/settings")).body.settings.autoSubmit).toMatchObject({ enabled: false, acknowledgedAt: null });
 	});
 
-	it("enabling with it stamps acknowledgedAt server-side — a client-sent stamp is ignored", async () => {
-		const forged = await call("PUT", "/ap/application-runner/settings", { ...policy, autoSubmit: { ...policy.autoSubmit, acknowledgedAt: "2020-01-01T00:00:00.000Z" } });
-		expect(forged.status).toBe(400);
-		const before = Date.now();
-		const res = await call("PUT", "/ap/application-runner/settings", { ...policy, acknowledgeRealSubmissions: true });
-		expect(res.status).toBe(200);
-		const at = Date.parse(res.body.settings.autoSubmit.acknowledgedAt);
-		expect(at).toBeGreaterThanOrEqual(before - 1000);
-		expect((await call("GET", "/ap/application-runner/settings")).body.settings.autoSubmit.acknowledgedAt).toBe(res.body.settings.autoSubmit.acknowledgedAt);
-	});
-
-	it("the prerequisites still apply even with the acknowledgement", async () => {
-		const res = await call("PUT", "/ap/application-runner/settings", { autoSubmit: { enabled: true }, acknowledgeRealSubmissions: true });
-		expect(res).toMatchObject({ status: 400, body: { error: expect.stringMatching(/cannot be enabled yet/) } });
-	});
-
-	it("disabling never needs it, and clears the acknowledgement", async () => {
-		await call("PUT", "/ap/application-runner/settings", { ...policy, acknowledgeRealSubmissions: true });
+	it("a stored legacy policy can still be switched off, which clears its acknowledgement", async () => {
+		await enableAutoSubmit();
 		const off = await call("PUT", "/ap/application-runner/settings", { autoSubmit: { enabled: false } });
 		expect(off).toMatchObject({ status: 200, body: { settings: { autoSubmit: { enabled: false, acknowledgedAt: null } } } });
 	});
 });
-
 
 describe("a Runner answer is a durable decision on the application (#1079)", () => {
 	const decisions = () => d1.sqlite.prepare("SELECT question, answer, answered_via, task_id, scope, applied_ref FROM owner_decisions ORDER BY asked_at, rowid").all() as Array<Record<string, unknown>>;

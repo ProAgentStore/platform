@@ -105,9 +105,8 @@ export function registerApplicationRunnerRoutes(router: Hono<{ Bindings: Env }>)
 	});
 
 	/**
-	 * Patch semantics: only the fields sent change. Auto-submit stays off until `autoSubmit.enabled` is
-	 * sent true WITH `acknowledgeRealSubmissions: true` (#1039) — the server stamps `acknowledgedAt`; a
-	 * client-sent one is ignored. Turning it off never needs an acknowledgement.
+	 * Patch semantics: only the fields sent change. Auto-submit cannot be enabled here (#1771): the
+	 * owner's rules live in the Jobs app and are checked by its submit claim.
 	 */
 	router.put("/:instanceId/application-runner/settings", async (c) => {
 		const { uid, instanceId } = await owned(c);
@@ -117,13 +116,12 @@ export function registerApplicationRunnerRoutes(router: Hono<{ Bindings: Env }>)
 		const { acknowledgeRealSubmissions, acknowledgeFullBrowserTools: fullAcknowledgement, ...patch } = body && typeof body === "object" && !Array.isArray(body) ? body : ({} as Record<string, unknown>);
 		if (patch.toolAccess === "full" && fullAcknowledgement !== TOOL_ACCESS_DISCLOSURE.revision) return c.json({ error: `Explicit full access requires acknowledgeFullBrowserTools: ${TOOL_ACCESS_DISCLOSURE.revision}`, acknowledgementRequired: true, toolAccessDisclosure: TOOL_ACCESS_DISCLOSURE }, 400);
 		if ("toolAccessAcceptance" in patch) return c.json({ error: "toolAccessAcceptance is server-owned; use acknowledgeFullBrowserTools to accept the current disclosure" }, 400);
-		if (patch.autoSubmit && typeof patch.autoSubmit === "object" && !Array.isArray(patch.autoSubmit)) {
-			const { acknowledgedAt: _ignored, ...autoSubmit } = patch.autoSubmit as Record<string, unknown>;
-			patch.autoSubmit = autoSubmit;
-		}
+		// #1771: standing auto-submit is the Jobs app's rule (Profile -> Auto-submit applications), checked by its submit claim. Nothing
+		// here can switch it on; the fields that remain are the legacy PAGS pipeline's until it is retired (#1772).
+		if (acknowledgeRealSubmissions !== undefined || (patch.autoSubmit && typeof patch.autoSubmit === "object" && (patch.autoSubmit as Record<string, unknown>).enabled === true)) return c.json({ error: "Auto-submit cannot be enabled on the Runner any more: it is the Jobs app's owner-only rule (Profile -> Auto-submit applications), claimed there once per submission." }, 400);
 		const merged = mergeRunnerSettings(current, body === null ? null : patch);
 		if ("error" in merged) return c.json({ error: merged.error }, 400);
-		const acknowledged = acknowledgeAutoSubmit(current, merged.settings, acknowledgeRealSubmissions === true, new Date().toISOString());
+		const acknowledged = acknowledgeAutoSubmit(current, merged.settings, false, new Date().toISOString());
 		if ("error" in acknowledged) return c.json({ error: acknowledged.error, acknowledgementRequired: true }, 400);
 		const full = acknowledgeFullBrowserTools(current, acknowledged.settings, fullAcknowledgement, { uid, instanceId }, new Date().toISOString());
 		if ("error" in full) return c.json({ error: full.error, acknowledgementRequired: true, toolAccessDisclosure: TOOL_ACCESS_DISCLOSURE }, 400);

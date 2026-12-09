@@ -291,7 +291,9 @@ export async function executeTriggerAction(
 		// #957: the payload is #956's job.application.materials_ready. Replay-safe — the run is keyed
 		// on the event id and the application leaves materials_ready once. No runner → 503, so the
 		// outbox retries. Deferred like the Tailor.
-		resultPayload = await startApplicationFillForTrigger(env, target.instance_id, target.user_id, payload, config);
+		// #1771: a cron trigger takes its work from the Jobs queue; a tailor's materials_ready event starts a PAGS fill only while
+		// this Runner has no such schedule.
+		resultPayload = await (await import("./application-pipeline/jobs-runner.js")).startFillTrigger(env, target, payload, () => startApplicationFillForTrigger(env, target.instance_id, target.user_id, payload, config));
 	} else if (target.action === "find_original_posting") {
 		// #1608: the payload is #1607's job.lead.original_missing. Queued, not researched, here: the cron paces the runs.
 		const { queueOriginalFinding } = await import("./original-finder/finder.js");
@@ -525,7 +527,7 @@ function successMessage(action: TriggerAction, payload: unknown): string {
 	if (action === "insert_record") return `inserted a record into "${stringValue(result.collection) || "?"}"`;
 	if (action === "run_local_browser") return result.skipped ? `research run skipped — ${stringValue(result.reason) || "runner offline / busy"}` : `started research run ${stringValue(result.runId).slice(0, 8)}`;
 	if (action === "generate_application_materials") return stringValue(result.summary) || `application ${stringValue(result.applicationId).slice(0, 8)} ${stringValue(result.outcome) || "started"} (${stringValue(result.status) || "?"})`;
-	if (action === "start_application_fill") return `application ${stringValue(result.applicationId).slice(0, 8)} fill ${stringValue(result.outcome) || "started"} (${stringValue(result.mode) || stringValue(result.status) || "?"})`;
+	if (action === "start_application_fill") return stringValue(result.summary) || `application ${stringValue(result.applicationId).slice(0, 8)} fill ${stringValue(result.outcome) || "started"} (${stringValue(result.mode) || stringValue(result.status) || "?"})`;
 	if (action === "find_original_posting") return `lead ${stringValue(result.leadId)} ${stringValue(result.outcome) || "queued"} for original-posting research`;
 	if (action === "run_browse") return result.skipped ? `browser run skipped — ${stringValue(result.reason) || "runner offline / busy"}` : `started browser run (task ${stringValue(result.taskId).slice(0, 8)})`;
 	if (action === "run_po_triage") return result.skipped === true ? `triage skipped — ${stringValue(result.reason)}` : `triage ${result.dryRun ? "(dry run) " : ""}report ${stringValue(result.reportId).slice(0, 8)}${stringValue(result.gate) ? ` — held: ${stringValue(result.gate)}` : ""}`;
