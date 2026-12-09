@@ -122,6 +122,24 @@ describe("Tailor tick: taking work from the Jobs queue", () => {
 		expect(count("job_applications")).toBe(0);
 	});
 
+	it("a CV outage whose release is refused names both in the pipeline problem (#1775)", async () => {
+		materialize = async () => { throw new Error("the CV app's get_career_book is unavailable (credential_expired)"); };
+		answer = (tool) => (tool === "release_application" ? { ok: false, reason: "failed", detail: "Tool release_application not found" } : { ok: true, data: [APP] });
+		expect(await tailorFromJobsQueue(env, target)).toMatchObject({ outcome: "paused", problem: "cv_unavailable", detail: expect.stringContaining("The lease could not be returned (jobs: Tool release_application not found)") });
+		expect(await jobsPipelineProblems(env, "u1")).toEqual([{ instanceId: "tailor", problem: "cv_unavailable", detail: expect.stringContaining("credential_expired") }]);
+	});
+
+	it("a refused release is a visible pipeline problem with Jobs' detail, not a dropped result (#1775)", async () => {
+		runtimeAnswer = () => Response.json({ error: "already tailoring 1 application(s) for this agent (limit 1)" }, { status: 409 });
+		answer = (tool) => (tool === "release_application" ? { ok: false, reason: "failed", detail: "Tool release_application not found" } : { ok: true, data: [APP] });
+		await tailorFromJobsQueue(env, target);
+		const [problem] = await jobsPipelineProblems(env, "u1");
+		expect(problem).toMatchObject({ instanceId: "tailor", problem: "jobs_unavailable" });
+		expect(problem.detail).toContain("release_application (requeue) was refused");
+		expect(problem.detail).toContain("app-1");
+		expect(problem.detail).toContain("Tool release_application not found");
+	});
+
 	it("a busy runner puts the application back in the queue", async () => {
 		runtimeAnswer = () => Response.json({ error: "already tailoring 1 application(s) for this agent (limit 1)" }, { status: 409 });
 		expect(await tailorFromJobsQueue(env, target)).toMatchObject({ outcome: "refused" });

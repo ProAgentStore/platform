@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realSchemaD1, seedTenant, type RealSchemaD1 } from "../d1-sqlite.js";
+import { jobsPipelineProblems } from "./jobs-tailor.js";
 import { fillFromJobsQueue, pinDocuments, startFillTrigger, syncJobsRunnerRuns } from "./jobs-runner.js";
 import type { Env } from "../../types.js";
 
@@ -175,6 +176,16 @@ describe("Runner tick: taking work from the Jobs queue", () => {
 		expect(await fillFromJobsQueue(env, target)).toMatchObject({ outcome: "paused", problem: "cv_unavailable" });
 		expect(of("release_application")[0].args).toMatchObject({ outcome: "requeue", lease_id: "lease-1" });
 		expect(runtimeCalls).toEqual([]);
+	});
+
+	it("a refused release is a visible pipeline problem with Jobs' detail (#1775)", async () => {
+		runtimeAnswer = () => Response.json({ error: "already filling 1 application(s)" }, { status: 409 });
+		jobs = (tool, a) => (tool === "release_application" ? { ok: false, reason: "failed", detail: "Tool release_application not found" } : jobsBackend(tool, a));
+		await fillFromJobsQueue(env, target);
+		const [problem] = await jobsPipelineProblems(env, "u1");
+		expect(problem).toMatchObject({ instanceId: "runner", problem: "jobs_unavailable" });
+		expect(problem.detail).toContain("release_application (requeue) was refused");
+		expect(problem.detail).toContain("Tool release_application not found");
 	});
 
 	it("a busy runner puts the application back in the queue", async () => {

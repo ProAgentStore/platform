@@ -92,9 +92,19 @@ type Tick =
 /** `summary` is the one line the trigger's event log shows. */
 export type JobsTailorTick = Tick & { summary: string };
 
-/** Hand a leased application back to Jobs (shared with the Runner, which labels its own writes). */
-export const releaseLeasedApplication = (env: Env, who: Who, label: string, applicationId: string, leaseId: string, outcome: "done" | "requeue" | "failed", note?: string) =>
-	callAppTool(env, who, JOBS_MCP_URL, "release_application", { application_id: applicationId, lease_id: leaseId, outcome, agent_label: label, ...(note ? { note: clipMarked(note, 2000, { within: true }) } : {}) });
+/**
+ * Hand a leased application back to Jobs (shared with the Runner, which labels its own writes). A refused
+ * release leaves the lease held until Jobs' reclaim schedule returns it, so it is recorded as a pipeline
+ * problem with Jobs' own words instead of being dropped (#1775).
+ */
+export async function releaseLeasedApplication(env: Env, who: Who, label: string, applicationId: string, leaseId: string, outcome: "done" | "requeue" | "failed", note?: string): Promise<JobsCallResult> {
+	const r = await callAppTool(env, who, JOBS_MCP_URL, "release_application", { application_id: applicationId, lease_id: leaseId, outcome, agent_label: label, ...(note ? { note: clipMarked(note, 2000, { within: true }) } : {}) });
+	if (!r.ok) {
+		const f = failedWith(r, "jobs");
+		await setProblem(env, who, { problem: f.problem, detail: `release_application (${outcome}) was refused, so the lease on ${applicationId} stays held until Jobs reclaims it. ${f.detail}` }, Date.now());
+	}
+	return r;
+}
 const releaseApp = (env: Env, who: Who, applicationId: string, leaseId: string, outcome: "done" | "requeue" | "failed", note?: string) => releaseLeasedApplication(env, who, TAILOR_AGENT_LABEL, applicationId, leaseId, outcome, note);
 
 /** The posting Jobs holds, as the runner's lead. Never throws; `error` names why the posting cannot be tailored. */
@@ -176,8 +186,9 @@ async function tick(env: Env, target: { instance_id: string; user_id: string }, 
 		let sources: Awaited<ReturnType<typeof materializeCvTailorSources>>;
 		try { sources = await materializeCvTailorSources(env, who, parsed.lead, now); }
 		catch (err) {
-			await releaseApp(env, who, applicationId, leaseId, "requeue", "The CV app's career book or playbook was unavailable.");
-			return { outcome: "paused", ...(await setProblem(env, who, { problem: "cv_unavailable", detail: err instanceof Error ? err.message : String(err) }, now)) };
+			const released = await releaseApp(env, who, applicationId, leaseId, "requeue", "The CV app's career book or playbook was unavailable.");
+			const cause = err instanceof Error ? err.message : String(err);
+			return { outcome: "paused", ...(await setProblem(env, who, { problem: "cv_unavailable", detail: released.ok ? cause : `${cause} The lease could not be returned (jobs: ${released.detail})` }, now)) };
 		}
 		const s = settings.settings;
 		const runId = crypto.randomUUID();
