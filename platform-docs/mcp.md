@@ -277,7 +277,7 @@ Destructive or overwrite-style tools require an exact `confirm` value. By conven
 - `coding_run_abandon`: `confirm: "coding_run_abandon"` (#1709)
 - `coding_worktree_discard`: `confirm: "coding_worktree_discard"` (#1709)
 - `coding_worktree_publish`: `confirm: "coding_worktree_publish"` (#1717)
-- `set_application_runner_settings`: the schema still names `confirm: "auto_submit_real_submissions"`, but enabling auto-submit is refused whatever `confirm` carries: it is the owner-only rule in the Jobs app (#1771); a stored legacy policy can still be turned off
+- `set_application_runner_settings`: `confirm: "auto_submit_real_submissions"` is still the schema value, but enabling auto-submit is refused whatever `confirm` carries: it is the owner-only rule in the Jobs app (#1771); a stored legacy policy can still be turned off
 - `remove_repo`: `confirm: "remove_all_repos"`, and only when removing **all** indexed repos
 
 ### Application Runner escalation
