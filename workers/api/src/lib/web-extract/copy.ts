@@ -80,9 +80,18 @@ function textOf(node: Node, out: string[]): void {
 	if (out.length === before && node.name) out.push(node.name);
 }
 
-export type CopyResult = { ok: true; text: string } | { ok: false; reason: string };
+export type CopyResult = { ok: true; text: string; refs: string[] } | { ok: false; reason: string };
 
-/** The verbatim text of `refs` on this snapshot, or why it cannot be taken. */
+/** The tidied text of copied lines: one newline style, no leading blank lines, no trailing blank space. */
+export function tidyCopiedText(raw: string): string {
+	return raw.replace(/\r\n?/g, "\n").replace(/^\s*\n+/, "").replace(/\n\s*$/, "");
+}
+
+/**
+ * The verbatim text of `refs` on this snapshot, or why it cannot be taken. `refs` of the result are the
+ * refs actually copied: document order, an element inside another picked one left out (#1782 reads these
+ * from the live page instead of the snapshot).
+ */
 export function copyTextFromRefs(snapshot: string, refs: string[]): CopyResult {
 	const nodes = parseSnapshot(snapshot);
 	const lines: string[] = [];
@@ -95,12 +104,14 @@ export function copyTextFromRefs(snapshot: string, refs: string[]): CopyResult {
 	}
 	// Document order, and an element inside another picked one is not copied twice.
 	let end = -1;
+	const copied: string[] = [];
 	for (const node of picked.sort((x, y) => x.line - y.line)) {
 		if (node.line <= end) continue;
 		end = last(node);
 		textOf(node, lines);
+		if (node.ref) copied.push(node.ref);
 	}
-	const text = lines.join("\n").replace(/\r\n?/g, "\n").replace(/^\s*\n+/, "").replace(/\n\s*$/, "");
+	const text = tidyCopiedText(lines.join("\n"));
 	if (!text.trim()) return { ok: false, reason: "the elements you pointed at hold no text on this page" };
-	return { ok: true, text };
+	return { ok: true, text, refs: copied };
 }

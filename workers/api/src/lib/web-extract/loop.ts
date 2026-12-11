@@ -20,7 +20,7 @@ import type { BrowserAction } from "../browser-action.js";
 import { checkPublicWebUrl } from "../ssrf.js";
 import { WEB_EXTRACT_LIMITS, type WebExtractError } from "./constants.js";
 import { resultProblem } from "./schema.js";
-import { copyTextFromRefs } from "./copy.js";
+import { copyTextFromRefs, tidyCopiedText } from "./copy.js";
 import { actionRefusal, type WebExtractDecision } from "./sandbox.js";
 
 export interface WebExtractJob {
@@ -47,6 +47,11 @@ export interface WebExtractDeps {
 	stopRequested(): Promise<boolean>;
 	act(action: BrowserAction): Promise<{ url: string; error?: string; cancelled?: boolean }>;
 	snapshot(): Promise<WebExtractPage>;
+	/**
+	 * Copy mode (#1782): the live page's `innerText` of each ref, in the order given, `null` for one that could
+	 * not be read. Absent, throwing or any null = the snapshot copy is used instead (an old runner has no such route).
+	 */
+	readText?(refs: string[]): Promise<Array<string | null>>;
 	now(): number;
 	/** Called once per page the run lands on — the timeline's visited-URL record. */
 	onVisit(url: string): Promise<void>;
@@ -120,7 +125,7 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 
 		if (decision.kind === "finish") {
 			if (decision.status === "blocked") return fail("blocked", decision.detail || "The lookup could not be completed.");
-			const copied = job.mode === "copy" ? copyAnswer(decision, page, visited) : null;
+			const copied = job.mode === "copy" ? await copyAnswer(decision, page, visited, deps.readText, evidence) : null;
 			const problem = copied ? ("problem" in copied ? copied.problem : null) : answerProblem(decision, job.schema, visited);
 			await evidence(problem?"validation.rejected":"validation.accepted",{code:problem?.error??null,retry:answerRetries},{...(problem?{validation:problem}:{})});
 			if (problem?.fatal) return fail(problem.fatal.error, problem.fatal.reason);
@@ -202,7 +207,7 @@ function answerProblem(decision: Extract<WebExtractDecision, { kind: "finish" }>
  * Copy mode (#1780): the result is built HERE from the current page's snapshot, never from model text.
  * A bad ref or empty text is the model's to fix (an answer retry); an oversize result is final.
  */
-function copyAnswer(decision: Extract<WebExtractDecision, { kind: "finish" }>, page: WebExtractPage | null, visited: Map<string, string>): { problem: AnswerProblem } | { result: Record<string, unknown> } {
+async function copyAnswer(decision: Extract<WebExtractDecision, { kind: "finish" }>, page: WebExtractPage | null, visited: Map<string, string>, readText: WebExtractDeps["readText"], evidence: (kind: string, metadata?: Record<string, unknown>) => Promise<void>): Promise<{ problem: AnswerProblem } | { result: Record<string, unknown> }> {
 	const refs = [...new Set(decision.refs ?? [])];
 	if (refs.length < 1 || refs.length > WEB_EXTRACT_LIMITS.maxRefs) return { problem: { error: "bad_ref", reason: `finish(done) needs 1 to ${WEB_EXTRACT_LIMITS.maxRefs} \`refs\` of elements on the current page` } };
 	if (!page || !normalizeSourceUrl(page.url) || !visited.has(normalizeSourceUrl(page.url) as string) || !checkPublicWebUrl(page.url).ok) {
@@ -210,7 +215,22 @@ function copyAnswer(decision: Extract<WebExtractDecision, { kind: "finish" }>, p
 	}
 	const copied = copyTextFromRefs(page.snapshot, refs);
 	if (!copied.ok) return { problem: { error: copied.reason.includes("not on the current page") ? "bad_ref" : "no_text", reason: copied.reason } };
-	const result = { text: copied.text, url: page.url, title: page.title };
+	// The snapshot has no `<br>`, so its text runs lines together. Read the same elements' rendered text off the live page; the snapshot copy stands when that is not possible.
+	let text = copied.text;
+	let source = "snapshot";
+	let fallback = "readText unavailable";
+	if (readText) {
+		try {
+			const read = await readText(copied.refs);
+			if (read.length === copied.refs.length && read.every((t): t is string => typeof t === "string")) {
+				const live = tidyCopiedText(read.join("\n"));
+				if (live.trim()) { text = live; source = "innerText"; }
+				else fallback = "empty innerText";
+			} else fallback = "element not readable";
+		} catch { fallback = "read failed"; }
+	}
+	await evidence("copy.source", { source, ...(source === "snapshot" ? { fallback } : {}), refs: copied.refs.length });
+	const result = { text, url: page.url, title: page.title };
 	const size = byteLength(JSON.stringify(result));
 	if (size > WEB_EXTRACT_LIMITS.resultBytes) {
 		const reason = `the copied text makes a result of ${size} bytes; the limit is ${WEB_EXTRACT_LIMITS.resultBytes}`;

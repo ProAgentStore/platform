@@ -32,4 +32,22 @@ describe("web.extract snapshot through the real McpRuntime with the sandbox arme
 		expect(refused.isError).toBe(true);
 		expect(refused.content[0]?.text).toMatch(/BLOCKED by the runner/);
 	}, 120_000);
+
+	it("reads a picked element's innerText, keeping <br> as a line break, and null for a ref that is gone (#1782)", async () => {
+		const settings = { engine: "chromium", profilePolicy: "ephemeral" };
+		const task = await runner.browsers.run("agent", "headless", true, async () => runner.createTask({ type: "web.extract", input: { instruction: "x" } }), true, settings);
+		const out = await runner.browsers.run("agent", "headless", false, async () => {
+			const page = await (runner as unknown as { getActivePage(): Promise<{ setContent(h: string): Promise<void> }> }).getActivePage();
+			await page.setContent("<main><p>line one<br>line two</p></main>");
+			const snap = await runner.browserSnapshot(task.id);
+			const ref = /paragraph \[ref=(e\d+)\]/.exec(snap.snapshot)?.[1];
+			return { ref, read: await runner.browserReadText(task.id, [ref, "e9999"].filter(Boolean)) };
+		}, true, settings);
+		expect(out.ref).toBeTruthy();
+		expect(out.read.texts).toEqual(["line one\nline two", null]);
+	}, 120_000);
+
+	it("refuses to read for a task that is not a web.extract lookup", async () => {
+		await expect(runner.browserReadText(undefined, ["e1"])).rejects.toThrow(/only available to a web.extract task/);
+	});
 });

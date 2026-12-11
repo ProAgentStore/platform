@@ -23,11 +23,11 @@ const SNAP = [
 describe("copyTextFromRefs (#1780)", () => {
 	it("copies a subtree in document order, one line per text node, with no roles, refs or markup", () => {
 		const r = copyTextFromRefs(SNAP, ["e5"]);
-		expect(r).toEqual({ ok: true, text: ["first synthetic line", "second: with a colon", "third synthetic line", 'quote "inside" and \x01 ctl', "a named leaf"].join("\n") });
+		expect(r).toMatchObject({ ok: true, text: ["first synthetic line", "second: with a colon", "third synthetic line", 'quote "inside" and \x01 ctl', "a named leaf"].join("\n") });
 	});
 
 	it("joins several refs with line breaks in document order and skips a ref already inside another", () => {
-		expect(copyTextFromRefs(SNAP, ["e4", "e6", "e5"])).toEqual({ ok: true, text: ["Synthetic Song", "first synthetic line", "second: with a colon", "third synthetic line", 'quote "inside" and \x01 ctl', "a named leaf"].join("\n") });
+		expect(copyTextFromRefs(SNAP, ["e4", "e6", "e5"])).toMatchObject({ ok: true, text: ["Synthetic Song", "first synthetic line", "second: with a colon", "third synthetic line", 'quote "inside" and \x01 ctl', "a named leaf"].join("\n") });
 	});
 
 	it("an unknown ref and a whitespace-only region are refused with a reason", () => {

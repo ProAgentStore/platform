@@ -239,6 +239,10 @@ async function route(runner: LocalRunner, req: IncomingMessage, res: ServerRespo
 		const b = await readJson<{ taskId?: string }>(req).catch(() => ({}) as { taskId?: string });
 		return json(res, 200, await runner.browserSnapshot(b.taskId, websiteAccessFromRequest(req, b)));
 	}
+	if (req.method === "POST" && path === "/browser/read-text") {
+		const b = await readJson<{ taskId?: string; refs?: unknown }>(req);
+		return json(res, 200, await runner.browserReadText(b.taskId, b.refs, websiteAccessFromRequest(req, b)));
+	}
 	if (req.method === "POST" && path === "/browser/act") {
 		// `guard` is the commit policy for THIS run (#627, #629) — a rehearsal or a read-only
 		// agent. It travels with every action rather than being registered once, because the

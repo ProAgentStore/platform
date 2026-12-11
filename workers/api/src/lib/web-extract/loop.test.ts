@@ -198,6 +198,53 @@ describe("web.extract copy mode (#1780)", () => {
 		expect(out).toMatchObject({ status: "completed", result: { text: BODY.join("\n"), url: URL1, title: "Synthetic Song lyrics" }, sources: [URL1] });
 	});
 
+	describe("live innerText (#1782)", () => {
+		const run = (readText: WebExtractDeps["readText"], refs = ["e2"]) => {
+			const h = copyHarness([nav, copyFinish(refs)]);
+			const evidence: Array<{ kind: string; metadata: Record<string, unknown> }> = [];
+			h.deps.readText = readText;
+			h.deps.onEvidence = async (i) => { evidence.push({ kind: i.kind, metadata: i.metadata ?? {} }); };
+			return runWebExtract(h.deps, COPY, 0).then((out) => ({ out, evidence }));
+		};
+		const source = (e: Array<{ kind: string; metadata: Record<string, unknown> }>) => e.find((x) => x.kind === "copy.source")?.metadata;
+
+		it("copies the element's innerText, so a line one<br>line two element is two lines", async () => {
+			const asked: string[][] = [];
+			const { out, evidence } = await run(async (refs) => { asked.push(refs); return ["line one\nline two\n"]; });
+			expect(out).toMatchObject({ status: "completed", result: { text: "line one\nline two" } });
+			expect(asked).toEqual([["e2"]]);
+			expect(source(evidence)).toMatchObject({ source: "innerText" });
+		});
+
+		it("reads in document order and leaves out a ref nested in another picked one", async () => {
+			const snap = ['- generic [ref=e1]:', '  - generic [ref=e2]:', "    - text: inner", '- generic [ref=e3]:', "  - text: later"].join("\n");
+			const h = harness([nav, copyFinish(["e3", "e2", "e1"])], { mode: "copy", pageFor: (url) => page(url, snap) });
+			const asked: string[][] = [];
+			h.deps.readText = async (refs) => { asked.push(refs); return refs.map((r) => `text of ${r}`); };
+			const out = await runWebExtract(h.deps, COPY, 0);
+			expect(asked).toEqual([["e1", "e3"]]);
+			expect(out.result?.text).toBe("text of e1\ntext of e3");
+		});
+
+		it("falls back to the snapshot copy when readText is absent, and says so", async () => {
+			const { out, evidence } = await run(undefined);
+			expect(out.result?.text).toBe(BODY.join("\n"));
+			expect(source(evidence)).toMatchObject({ source: "snapshot", fallback: "readText unavailable" });
+		});
+
+		it("falls back when the read throws, an element is gone, or the text is empty", async () => {
+			for (const [read, why] of [
+				[async () => { throw new Error("404"); }, "read failed"],
+				[async () => [null], "element not readable"],
+				[async () => ["  \n "], "empty innerText"],
+			] as const) {
+				const { out, evidence } = await run(read);
+				expect(out.result?.text).toBe(BODY.join("\n"));
+				expect(source(evidence)).toMatchObject({ source: "snapshot", fallback: why });
+			}
+		});
+	});
+
 	it("the model's output carries only refs and sources: no page text, and a model-written result is ignored", async () => {
 		const model: Call = { name: "finish", arguments: { status: "done", refs: ["e2"], sources: [URL1], result: { text: "MODEL WROTE THIS" }, detail: "found" } };
 		const h = copyHarness([nav, model]);

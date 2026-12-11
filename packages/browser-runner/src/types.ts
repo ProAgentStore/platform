@@ -12,7 +12,9 @@ export type RunnerCapability =
 	| "native.read"
 	| "native.act"
 	// #1759: the connect-time network guard (web-extract-proxy.ts) is present, so web.extract may be started here.
-	| "web.extract.netguard";
+	| "web.extract.netguard"
+	// #1782: POST /browser/read-text answers a copy-mode lookup with the picked elements' innerText.
+	| "web.extract.readtext";
 
 export type TaskStatus =
 	| "queued"

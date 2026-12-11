@@ -51,6 +51,13 @@ import type {
 	TakeoverInput,
 } from "./types.js";
 export { HumanHandoffError, RunnerInputError } from "./errors.js";
+/** The string a `browser_evaluate` call returned (its `### Result` block is JSON), or null. Never cut: a text too long to send reads as unreadable and the caller uses its own copy. */
+function parseEvaluateString(text: string): string | null {
+	const block = text.split("### Result")[1]?.split("\n###")[0]?.trim();
+	if (!block) return null;
+	try { const v = JSON.parse(block) as unknown; return typeof v === "string" && v.length <= 300_000 ? v : null; } catch { return null; }
+}
+
 const CAPABILITIES: RunnerCapability[] = [
 	"browser.playwright",
 	"browser.screenshot",
@@ -63,6 +70,7 @@ const CAPABILITIES: RunnerCapability[] = [
 	"native.read",
 	"native.act",
 	"web.extract.netguard",
+	"web.extract.readtext",
 ];
 /** How many times a task may attempt an action before handing off to a human. */
 export const MAX_AUTONOMOUS_ATTEMPTS = 3;
@@ -962,6 +970,36 @@ export class LocalRunner {
 			truncated: full.length > MAX,
 			commitGuard: { supported: true, dispatchSafe: true },
 		};
+	}
+
+	/**
+	 * Copy mode (#1782): the rendered text (`innerText`) of the elements a lookup pointed at, one entry per
+	 * ref in the order asked, `null` where the element could not be read (gone, stale ref, tool error).
+	 * `innerText` keeps `<br>` and block boundaries as newlines, which the accessibility snapshot loses.
+	 * Only a `web.extract` task may ask, and it reads — it never acts. Never throws for a single bad ref.
+	 */
+	async browserReadText(taskId: string | undefined, refs: unknown, incomingWebsitePolicy?: BrowserWebsiteAccess): Promise<{ websiteAccess?: WebsiteAccessBlock; texts: Array<string | null>; cancelled?: boolean }> {
+		if (taskId && this.store.getTask(taskId)?.status === "cancelled") return { texts: [], cancelled: true };
+		if (!this.isWebExtract(taskId)) throw new RunnerInputError("reading element text is only available to a web.extract task");
+		const list = Array.isArray(refs) ? refs.filter((r): r is string => typeof r === "string" && /^[\w-]{1,40}$/.test(r)) : [];
+		if (!Array.isArray(refs) || list.length !== refs.length || list.length > 50) throw new RunnerInputError("refs must be a list of up to 50 element refs");
+		this.browsers.assertTaskAccess(taskId);
+		this.requireWebExtractProfile();
+		const websitePolicy = this.bindWebsitePolicy(taskId, incomingWebsitePolicy);
+		const page = await this.getActivePage();
+		const webExtract = await this.armWebExtract(taskId, page);
+		const mcp = await this.getMcp();
+		mcp.setSubject(taskId ? { kind: "runtime_task", id: taskId } : null);
+		mcp.setCallPolicy({ guard: taskCommitGuard(taskId ? this.store.getTask(taskId)?.input : undefined, undefined, taskId ? this.taskGuards.get(taskId) : undefined), webExtract, websiteAccess: () => websitePolicy, isCancelled: () => !!taskId && this.store.getTask(taskId)?.status === "cancelled" });
+		await mcp.selectPage(page);
+		const blocked = websitePolicy ? websiteAccessBlock(websitePolicy, page.url()) : null;
+		if (blocked) return { texts: [], websiteAccess: blocked };
+		const texts: Array<string | null> = [];
+		for (const ref of list) {
+			const res = await mcp.callTool("browser_evaluate", { element: "copied element", target: ref, function: "el => el.innerText" }, { internal: true }).catch(() => null);
+			texts.push(res && !res.isError ? parseEvaluateString(mcp.textOf(res)) : null);
+		}
+		return { texts };
 	}
 
  private bindWebsitePolicy(taskId: string | undefined, incoming?: BrowserWebsiteAccess): BrowserWebsiteAccess | undefined {

@@ -42,7 +42,7 @@ const STOPPED_RE = /task was stopped|was cancelled|no further browser action is 
  * The `web.extract` brain (#1751): a durable Workflow that drives the owner's LOCAL runner through a
  * read-only lookup and records one schema-checked result.
  *
- * It uses exactly four things and no others: the runner's `/browser/act` and `/browser/snapshot`
+ * It uses exactly four things and no others: the runner's `/browser/act`, `/browser/snapshot` and (copy mode) `/browser/read-text`
  * (read actions only, each gated by `actionRefusal` inside `runWebExtract`), the model, the run
  * record, and the trace. It imports no tool registry, connector, memory, knowledge, credentials or
  * email module — `web-extract.sandbox.test.ts` fails if it ever does. Every dispatch carries a
@@ -115,6 +115,13 @@ export class WebExtractWorkflow extends WorkflowEntrypoint<Env, WebExtractParams
 				const r = await callRunner<WebExtractPage & { websiteAccess?: { url?: string } }>(conn, "/browser/snapshot", { taskId, screenshot: false });
 				if (r.websiteAccess) return { url: r.websiteAccess.url ?? "", title: "", snapshot: "(this website is not permitted by the owner's website access policy)" };
 				return { url: r.url, title: r.title, snapshot: r.snapshot, challenge: r.challenge, ...(r.cancelled ? { cancelled: true } : {}) };
+			}),
+			// Copy mode (#1782): rendered text of the picked elements. An old runner has no route (the call throws) and the loop falls back to the snapshot copy.
+			readText: (refs) => step.do(`s${n++}-readtext`, once, async () => {
+				try {
+					const r = await callRunner<{ texts?: Array<string | null>; websiteAccess?: unknown; cancelled?: boolean }>(conn, "/browser/read-text", { taskId, refs, screenshot: false });
+					return r.websiteAccess || r.cancelled || !Array.isArray(r.texts) ? refs.map(() => null) : r.texts;
+				} catch { return refs.map(() => null); }
 			}),
 			onVisit: async (url) => {
 				if (visited.length < MAX_VISITED && !visited.includes(url)) visited.push(url);

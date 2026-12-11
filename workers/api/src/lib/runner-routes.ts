@@ -120,6 +120,7 @@ export const RUNNER_ROUTES: Readonly<Record<string, RunnerRoute>> = {
 	// ── the browser: every click, keystroke and completion is a side effect on a live page ──
 	"/browser/session": read(),
 	"/browser/snapshot": readSlow(),
+	"/browser/read-text": readSlow(),
 	"/browser/handoff-status": read(),
 	"/browser/act": once(),
 	"/browser/event": once(),

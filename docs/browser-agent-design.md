@@ -313,8 +313,11 @@ confirms it is the right one and calls `finish(done)` with `refs` (1 to 20 `[ref
 it has no `result` to write. The worker builds `result: { text, url, title }` from the current page's snapshot: each
 ref's subtree text in document order, roles/refs/markup stripped, joined with line breaks, blank ends dropped. `sources`
 is `[url]`. An unknown or stale ref (`bad_ref`) or empty text (`no_text`) goes back to the model as an answer retry; an
-oversize result fails as `result_too_large`. Limit: the text is only what the accessibility snapshot carries (the runner
-clips a snapshot at 60,000 characters).
+oversize result fails as `result_too_large`. The snapshot has no `<br>`, so (#1782) the worker then asks the runner
+(`POST /browser/read-text`, capability `web.extract.readtext`) for each picked ref's live `innerText`, in the same order
+with nested refs left out, and uses that, which keeps `<br>` and block breaks as line breaks. If the runner cannot (an
+older runner, an element gone, an error, empty text) the snapshot copy above is used and the `copy.source` evidence step
+records `source: "snapshot"` and why. The model never sees or writes either text.
 
 **Provider content refusals (#1767).** A recognized provider content-filter refusal ends the lookup as
 `failed` with `error: "provider_content_filter"` and a fixed safe reason. It is resolved inside the decision step,
