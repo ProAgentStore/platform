@@ -20,9 +20,12 @@ import type { BrowserAction } from "../browser-action.js";
 import { checkPublicWebUrl } from "../ssrf.js";
 import { WEB_EXTRACT_LIMITS, type WebExtractError } from "./constants.js";
 import { resultProblem } from "./schema.js";
+import { copyTextFromRefs } from "./copy.js";
 import { actionRefusal, type WebExtractDecision } from "./sandbox.js";
 
 export interface WebExtractJob {
+	/** Absent = the default mode (the model writes a schema-valid `result`). `copy` (#1780): the model points at refs, the platform copies the text. */
+	mode?: "copy";
 	instruction: string;
 	formatRules: string;
 	schema: Record<string, unknown>;
@@ -117,7 +120,8 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 
 		if (decision.kind === "finish") {
 			if (decision.status === "blocked") return fail("blocked", decision.detail || "The lookup could not be completed.");
-			const problem = answerProblem(decision, job.schema, visited);
+			const copied = job.mode === "copy" ? copyAnswer(decision, page, visited) : null;
+			const problem = copied ? ("problem" in copied ? copied.problem : null) : answerProblem(decision, job.schema, visited);
 			await evidence(problem?"validation.rejected":"validation.accepted",{code:problem?.error??null,retry:answerRetries},{...(problem?{validation:problem}:{})});
 			if (problem?.fatal) return fail(problem.fatal.error, problem.fatal.reason);
 			if (problem) {
@@ -126,6 +130,7 @@ export async function runWebExtract(deps: WebExtractDeps, job: WebExtractJob, st
 				feedback = `Your answer was rejected: ${problem.reason}. Fix it and call finish again.`;
 				continue;
 			}
+			if (copied && "result" in copied) return out({ status: "completed", result: copied.result, sources: [copied.result.url as string] });
 			const opened = [...new Set(decision.sources.map(normalizeSourceUrl).filter((k): k is string => !!k && visited.has(k)))];
 			// Past the cap the answer is refused, not cut: a source list that silently lost entries is not the one the model gave.
 			if (opened.length > L.maxSources) { feedback = `List at most ${L.maxSources} sources.`; log.push("answer rejected: too many sources"); continue; }
@@ -191,4 +196,25 @@ function answerProblem(decision: Extract<WebExtractDecision, { kind: "finish" }>
 		return { error: "no_source", reason: "`sources` must list at least one page you actually opened" };
 	}
 	return null;
+}
+
+/**
+ * Copy mode (#1780): the result is built HERE from the current page's snapshot, never from model text.
+ * A bad ref or empty text is the model's to fix (an answer retry); an oversize result is final.
+ */
+function copyAnswer(decision: Extract<WebExtractDecision, { kind: "finish" }>, page: WebExtractPage | null, visited: Map<string, string>): { problem: AnswerProblem } | { result: Record<string, unknown> } {
+	const refs = [...new Set(decision.refs ?? [])];
+	if (refs.length < 1 || refs.length > WEB_EXTRACT_LIMITS.maxRefs) return { problem: { error: "bad_ref", reason: `finish(done) needs 1 to ${WEB_EXTRACT_LIMITS.maxRefs} \`refs\` of elements on the current page` } };
+	if (!page || !normalizeSourceUrl(page.url) || !visited.has(normalizeSourceUrl(page.url) as string) || !checkPublicWebUrl(page.url).ok) {
+		return { problem: { error: "no_source", reason: "no page you opened is showing; open the page first, then point at it" } };
+	}
+	const copied = copyTextFromRefs(page.snapshot, refs);
+	if (!copied.ok) return { problem: { error: copied.reason.includes("not on the current page") ? "bad_ref" : "no_text", reason: copied.reason } };
+	const result = { text: copied.text, url: page.url, title: page.title };
+	const size = byteLength(JSON.stringify(result));
+	if (size > WEB_EXTRACT_LIMITS.resultBytes) {
+		const reason = `the copied text makes a result of ${size} bytes; the limit is ${WEB_EXTRACT_LIMITS.resultBytes}`;
+		return { problem: { error: "result_too_large", reason, fatal: { error: "result_too_large", reason } } };
+	}
+	return { result };
 }

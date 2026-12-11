@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BROWSER_TASK_TOOLS } from "../browser-task-loop.js";
 import { WEB_EXTRACT_TASK_TYPE } from "./constants.js";
-import { actionRefusal, toolCallToDecision, WEB_EXTRACT_READ_ACTIONS, WEB_EXTRACT_TOOL_NAMES, WEB_EXTRACT_TOOLS } from "./sandbox.js";
+import { actionRefusal, toolCallToDecision, WEB_EXTRACT_COPY_TOOLS, WEB_EXTRACT_READ_ACTIONS, WEB_EXTRACT_TOOL_NAMES, WEB_EXTRACT_TOOLS } from "./sandbox.js";
 
 /** Every tool name anything in this codebase offers a model, plus the ones an injected page would ask for. */
 const HOSTILE_TOOL_NAMES = [
@@ -123,7 +123,21 @@ describe("web.extract imports nothing that could act (#1751)", () => {
 
 	it("the model step is offered only the reading tools", () => {
 		const decide = readFileSync(join(dir, "decide.ts"), "utf8");
-		expect(decide).toMatch(/tools: WEB_EXTRACT_TOOLS/);
+		expect(decide).toMatch(/tools: p\.job\.mode === "copy" \? WEB_EXTRACT_COPY_TOOLS : WEB_EXTRACT_TOOLS/);
 		expect(decide).not.toMatch(/BROWSER_TASK_TOOLS/);
+	});
+});
+
+describe("web.extract copy mode tools (#1780)", () => {
+	it("offers the same five tools; finish takes refs and sources and no result", () => {
+		expect(WEB_EXTRACT_COPY_TOOLS.map((t) => t.function.name)).toEqual(WEB_EXTRACT_TOOLS.map((t) => t.function.name));
+		const finish = WEB_EXTRACT_COPY_TOOLS.find((t) => t.function.name === "finish");
+		expect(Object.keys(finish?.function.parameters.properties ?? {}).sort()).toEqual(["detail", "refs", "sources", "status"]);
+	});
+
+	it("decodes finish refs and drops a model-written result in copy mode only", () => {
+		const call = { name: "finish", arguments: { status: "done", refs: [" e5 ", 7, "e6"], sources: ["https://example.com/"], result: { text: "x" } } };
+		expect(toolCallToDecision(call, "copy")).toEqual({ kind: "finish", status: "done", refs: ["e5", "e6"], sources: ["https://example.com/"], detail: "" });
+		expect(toolCallToDecision(call)).toMatchObject({ kind: "finish", result: { text: "x" } });
 	});
 });

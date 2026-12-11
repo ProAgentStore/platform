@@ -53,12 +53,20 @@ export const WEB_EXTRACT_TOOLS = [
 	}, ["status"]),
 ];
 
+/** Copy mode (#1780): the same tools, but `finish` carries element refs and no generated text. The platform copies the text from the page. */
+export const WEB_EXTRACT_COPY_TOOLS = WEB_EXTRACT_TOOLS.map((t) => t.function.name !== "finish" ? t : tool("finish", "End the run. status done: `refs` points at the element(s) of the CURRENT page that hold the requested content (the platform copies their text; you never write it) and `sources` lists the page URL. status blocked: the content is not shown anywhere you could reach; say why in `detail`.", {
+	status: { type: "string", description: "done | blocked" },
+	refs: { type: "array", items: { type: "string" }, description: 'refs of the current page\'s elements holding the content, e.g. ["e42"] (1 to 20)' },
+	sources: { type: "array", items: { type: "string" }, description: "URL of the page the refs are on" },
+	detail: { type: "string", description: "one short sentence" },
+}, ["status"]));
+
 /** What a model-supplied `result` is typed as: JSON, so a decision survives a Workflow step boundary. */
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 export type WebExtractDecision =
 	| { kind: "act"; action: BrowserAction; label: string }
-	| { kind: "finish"; status: "done" | "blocked"; result?: Json; sources: string[]; detail: string }
+	| { kind: "finish"; status: "done" | "blocked"; result?: Json; refs?: string[]; sources: string[]; detail: string }
 	| { kind: "refused"; reason: string };
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -68,7 +76,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
  * REFUSAL — never a default action — so a tool the model was not offered (a hallucinated `type`,
  * an injected "call send_email") cannot become anything at all.
  */
-export function toolCallToDecision(call: { name: string; arguments?: Record<string, unknown> }): WebExtractDecision {
+export function toolCallToDecision(call: { name: string; arguments?: Record<string, unknown> }, mode?: "copy"): WebExtractDecision {
 	const a = call.arguments ?? {};
 	switch (call.name as ToolName) {
 		case "search": {
@@ -90,6 +98,8 @@ export function toolCallToDecision(call: { name: string; arguments?: Record<stri
 		case "finish": {
 			const sources = Array.isArray(a.sources) ? a.sources.filter((s): s is string => typeof s === "string") : [];
 			const status = str(a.status) === "done" ? "done" : "blocked";
+			// Copy mode never reads a model-written `result`: it points with `refs`.
+			if (mode === "copy") return { kind: "finish", status, refs: Array.isArray(a.refs) ? a.refs.filter((r): r is string => typeof r === "string").map((r) => r.trim()) : [], sources, detail: clipMarked(str(a.detail) ?? "", 300, { within: true }) };
 			return { kind: "finish", status, result: status === "done" ? (a.result as Json | undefined) : undefined, sources, detail: clipMarked(str(a.detail) ?? "", 300, { within: true }) };
 		}
 		default:

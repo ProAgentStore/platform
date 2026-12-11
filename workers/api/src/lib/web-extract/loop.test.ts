@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BrowserAction } from "../browser-action.js";
 import { FENCE_TAG } from "../untrusted-fence.js";
 import { WEB_EXTRACT_LIMITS } from "./constants.js";
-import { webExtractUserMessage, WEB_EXTRACT_SYSTEM_PROMPT } from "./decide.js";
+import { webExtractUserMessage, WEB_EXTRACT_COPY_SYSTEM_PROMPT, WEB_EXTRACT_SYSTEM_PROMPT } from "./decide.js";
 import { runWebExtract, type WebExtractDeps, type WebExtractJob, type WebExtractPage } from "./loop.js";
 import { toolCallToDecision, WEB_EXTRACT_READ_ACTIONS } from "./sandbox.js";
 
@@ -16,7 +16,7 @@ const page = (url: string, snapshot = '- heading "Earth Angel" [ref=e1]\n- link 
 type Call = { name: string; arguments?: Record<string, unknown> };
 
 /** A scripted "model": each turn returns the next tool call, decoded by the REAL decoder. */
-function harness(script: Call[], opts: { landed?: (a: BrowserAction) => string; pageFor?: (url: string) => WebExtractPage; usage?: number; clock?: () => number; stopAfter?: number; refuseAt?: number } = {}) {
+function harness(script: Call[], opts: { landed?: (a: BrowserAction) => string; pageFor?: (url: string) => WebExtractPage; usage?: number; clock?: () => number; stopAfter?: number; refuseAt?: number; mode?: "copy" } = {}) {
 	const acted: BrowserAction[] = [];
 	const visits: string[] = [];
 	let turn = 0;
@@ -24,7 +24,7 @@ function harness(script: Call[], opts: { landed?: (a: BrowserAction) => string; 
 	const deps: WebExtractDeps = {
 		now: opts.clock ?? (() => 0),
 		stopRequested: async () => turn >= (opts.stopAfter ?? Infinity),
-		decide: async () => turn === opts.refuseAt ? { decision: toolCallToDecision({ name: "scroll" }), budgetRefusal: "pool spent" } : ({ decision: toolCallToDecision(script[Math.min(turn++, script.length - 1)]), usage: { input: opts.usage ?? 100, output: 10 } }),
+		decide: async () => turn === opts.refuseAt ? { decision: toolCallToDecision({ name: "scroll" }), budgetRefusal: "pool spent" } : ({ decision: toolCallToDecision(script[Math.min(turn++, script.length - 1)], opts.mode), usage: { input: opts.usage ?? 100, output: 10 } }),
 		act: async (a) => { acted.push(a); here = opts.landed ? opts.landed(a) : a.action === "navigate" ? (a.url as string) : here; return { url: here }; },
 		snapshot: async () => (opts.pageFor ? opts.pageFor(here) : page(here)),
 		onVisit: async (url) => { visits.push(url); },
@@ -181,4 +181,72 @@ describe("lookup diagnostic observation (#1773)",()=>{
   const h=harness([{name:"navigate",arguments:{url:"https://example.com/"}},finish({title:"Synthetic",body:"Synthetic"},["https://example.com/"])]);h.deps.onEvidence=async()=>{throw new Error("sink unavailable");};
   expect((await runWebExtract(h.deps,JOB,0)).status).toBe("completed");
  });
+});
+
+describe("web.extract copy mode (#1780)", () => {
+	const COPY: WebExtractJob = { mode: "copy", instruction: "Find the page showing Synthetic Song by Synthetic Band", formatRules: "", schema: {} };
+	const URL1 = "https://lyrics.example.com/synthetic-song";
+	const BODY = ["alpha synthetic line", "beta synthetic line", "gamma synthetic line"];
+	const SNAP = ['- heading "Synthetic Song by Synthetic Band" [ref=e1]', "- generic [ref=e2]:", ...BODY.map((l) => `  - text: ${l}`), '- link "Next" [ref=e3]'].join("\n");
+	const nav = { name: "navigate", arguments: { url: URL1 } };
+	const copyFinish = (refs: unknown, sources: string[] = [URL1]): Call => ({ name: "finish", arguments: { status: "done", refs, sources, detail: "found" } });
+	const copyHarness = (script: Call[], snap = SNAP) => harness(script, { mode: "copy", pageFor: (url) => ({ ...page(url, snap), title: "Synthetic Song lyrics" }) });
+
+	it("returns the page text taken from the refs, with the current url, title and sources [url]", async () => {
+		const h = copyHarness([nav, copyFinish(["e2"])]);
+		const out = await runWebExtract(h.deps, COPY, 0);
+		expect(out).toMatchObject({ status: "completed", result: { text: BODY.join("\n"), url: URL1, title: "Synthetic Song lyrics" }, sources: [URL1] });
+	});
+
+	it("the model's output carries only refs and sources: no page text, and a model-written result is ignored", async () => {
+		const model: Call = { name: "finish", arguments: { status: "done", refs: ["e2"], sources: [URL1], result: { text: "MODEL WROTE THIS" }, detail: "found" } };
+		const h = copyHarness([nav, model]);
+		const out = await runWebExtract(h.deps, COPY, 0);
+		expect(out.result).toEqual({ text: BODY.join("\n"), url: URL1, title: "Synthetic Song lyrics" });
+		const decoded = toolCallToDecision(model, "copy");
+		expect(decoded).toMatchObject({ kind: "finish", refs: ["e2"] });
+		expect("result" in decoded && decoded.result).toBeFalsy();
+		const emitted = JSON.stringify([copyFinish(["e2"]).arguments]);
+		for (const line of BODY) expect(emitted).not.toContain(line);
+	});
+
+	it("an unknown or stale ref gets feedback and counts as an answer retry, then recovers", async () => {
+		const h = copyHarness([nav, copyFinish(["e404"]), copyFinish(["e2"])]);
+		const out = await runWebExtract(h.deps, COPY, 0);
+		expect(out.status).toBe("completed");
+		expect(out.steps).toBe(3);
+		const bad = copyHarness([nav, copyFinish(["e404"])]);
+		expect(await runWebExtract(bad.deps, COPY, 0)).toMatchObject({ status: "failed", error: "bad_ref", steps: 2 + WEB_EXTRACT_LIMITS.maxAnswerRetries });
+	});
+
+	it("refs outside 1..20 and text that is empty are rejected the same way", async () => {
+		expect(await runWebExtract(copyHarness([nav, copyFinish([])]).deps, COPY, 0)).toMatchObject({ status: "failed", error: "bad_ref" });
+		expect(await runWebExtract(copyHarness([nav, copyFinish(Array.from({ length: 21 }, (_, i) => `e${i}`))]).deps, COPY, 0)).toMatchObject({ status: "failed", error: "bad_ref" });
+		const blank = '- generic [ref=e2]:\n  - text: "   "';
+		expect(await runWebExtract(copyHarness([nav, copyFinish(["e2"])], blank).deps, COPY, 0)).toMatchObject({ status: "failed", error: "no_text" });
+	});
+
+	it("an oversize copy fails as result_too_large, without a retry", async () => {
+		const big = `- generic [ref=e2]:\n  - text: ${"x".repeat(WEB_EXTRACT_LIMITS.resultBytes)}`;
+		const h = copyHarness([nav, copyFinish(["e2"])], big);
+		expect(await runWebExtract(h.deps, COPY, 0)).toMatchObject({ status: "failed", error: "result_too_large", steps: 2 });
+	});
+
+	it("needs a page that was opened: finishing before opening one is sent back", async () => {
+		expect(await runWebExtract(copyHarness([copyFinish(["e2"]), copyFinish(["e2"]), copyFinish(["e2"])]).deps, COPY, 0)).toMatchObject({ status: "failed", error: "no_source" });
+	});
+
+	it("blocked still fails as blocked, and the default mode is unchanged (a mode-less job still needs a schema-valid result)", async () => {
+		expect(await runWebExtract(copyHarness([nav, { name: "finish", arguments: { status: "blocked", detail: "only a preview" } }]).deps, COPY, 0)).toMatchObject({ status: "failed", error: "blocked" });
+		const d = harness([nav, finish({ title: "T", body: "B" }, [URL1])]);
+		expect(await runWebExtract(d.deps, JOB, 0)).toMatchObject({ status: "completed", result: { title: "T", body: "B" } });
+	});
+
+	it("the copy-mode prompt fences only the request and tells the model not to transcribe", () => {
+		const m = webExtractUserMessage({ job: COPY, log: [], page: page(URL1, SNAP), feedback: null });
+		expect((m.match(new RegExp(`<${FENCE_TAG} `, "g")) ?? []).length).toBe(3);
+		expect(m).not.toContain("JSON Schema");
+		expect(WEB_EXTRACT_COPY_SYSTEM_PROMPT).toMatch(/NEVER transcribe/);
+		expect(WEB_EXTRACT_COPY_SYSTEM_PROMPT).toMatch(/title and artist/);
+	});
 });

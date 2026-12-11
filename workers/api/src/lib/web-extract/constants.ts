@@ -25,6 +25,8 @@ export const WEB_EXTRACT_LIMITS = {
 	/** How many times a schema-invalid answer is sent back to the model before the run fails. */
 	maxAnswerRetries: 2,
 	maxSources: 20,
+	/** Copy mode (#1780): how many element refs a finish may point at. */
+	maxRefs: 20,
 	/** Results are kept only briefly. */
 	retentionDays: 7,
 } as const;
@@ -46,6 +48,8 @@ export type WebExtractError =
 	| "schema_mismatch"
 	| "result_too_large"
 	| "no_source"
+	| "bad_ref"
+	| "no_text"
 	| "cancelled"
 	| "failed";
 

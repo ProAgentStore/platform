@@ -16,8 +16,8 @@
  */
 import { createDiagnosticManifest, markRecordingGap } from "./diagnostic-store.js";
 import { digest, diagnosticAttribution, diagnosticNames } from "./diagnostic-contract.js";
-import { WEB_EXTRACT_SYSTEM_PROMPT } from "./decide.js";
-import { WEB_EXTRACT_TOOLS } from "./sandbox.js";
+import { WEB_EXTRACT_COPY_SYSTEM_PROMPT, WEB_EXTRACT_SYSTEM_PROMPT } from "./decide.js";
+import { WEB_EXTRACT_COPY_TOOLS, WEB_EXTRACT_TOOLS } from "./sandbox.js";
 import { HttpError } from "../auth.js";
 import { createLoopRun, finishLoopRun } from "../agent-loop-store.js";
 import { accountCeilingRefusal, openBudget } from "../delegation-budget-store.js";
@@ -38,9 +38,12 @@ const bytes = (s: string) => new TextEncoder().encode(s).length;
 export function parseWebExtractInput(input: unknown): WebExtractJob {
 	if (!isRecord(input)) throw new HttpError(400, "input must be an object with instruction, formatRules and schema");
 	const L = WEB_EXTRACT_LIMITS;
-	const { instruction, formatRules, schema } = input;
+	const { mode, instruction, formatRules, schema } = input;
+	if (mode !== undefined && mode !== "copy") throw new HttpError(400, 'input.mode must be "copy" or absent');
 	if (typeof instruction !== "string" || !instruction.trim()) throw new HttpError(400, "input.instruction is required");
 	if (bytes(instruction) > L.instructionBytes) throw new HttpError(400, `input.instruction is over ${L.instructionBytes} bytes`);
+	// Copy mode (#1780) returns page text, not a schema-shaped answer: formatRules and schema are ignored.
+	if (mode === "copy") return { mode, instruction: instruction.trim(), formatRules: "", schema: {} };
 	if (formatRules !== undefined && typeof formatRules !== "string") throw new HttpError(400, "input.formatRules must be a string");
 	if (bytes(formatRules ?? "") > L.formatRulesBytes) throw new HttpError(400, `input.formatRules is over ${L.formatRulesBytes} bytes`);
 	if (!isRecord(schema)) throw new HttpError(400, "input.schema must be a JSON Schema object");
@@ -109,7 +112,7 @@ export async function startWebExtract(env: Env, instanceId: string, userId: stri
 		const made = await createLoopRun(env, { runId: loopRunId, userId, instanceId, objective: "Web lookup", maxIterations: WEB_EXTRACT_LIMITS.maxSteps, budgetId, startedAt: Date.now() });
 		if (!made) throw new HttpError(500, "The lookup could not be started.");
 		try {
-		 await createDiagnosticManifest(env,{taskId,instanceId,userId},{version:1,workflowId:taskId,loopRunId,budgetId,apiBuild:env.API_BUILD??"unknown",runnerVersion:runtime.runner_version??null,runnerCapabilities:diagnosticNames(Array.isArray(capabilities)?capabilities.filter((x):x is string=>typeof x==="string"):[]),budgets:WEB_EXTRACT_LIMITS,platformPromptDigest:await digest(WEB_EXTRACT_SYSTEM_PROMPT),toolSchemaDigest:await digest(JSON.stringify(WEB_EXTRACT_TOOLS)),attribution:diagnosticAttribution(attribution),nativeEvidence:"not_collected"},job);
+		 await createDiagnosticManifest(env,{taskId,instanceId,userId},{version:1,workflowId:taskId,loopRunId,budgetId,apiBuild:env.API_BUILD??"unknown",runnerVersion:runtime.runner_version??null,runnerCapabilities:diagnosticNames(Array.isArray(capabilities)?capabilities.filter((x):x is string=>typeof x==="string"):[]),budgets:WEB_EXTRACT_LIMITS,platformPromptDigest:await digest(job.mode === "copy" ? WEB_EXTRACT_COPY_SYSTEM_PROMPT : WEB_EXTRACT_SYSTEM_PROMPT),toolSchemaDigest:await digest(JSON.stringify(job.mode === "copy" ? WEB_EXTRACT_COPY_TOOLS : WEB_EXTRACT_TOOLS)),attribution:diagnosticAttribution(attribution),nativeEvidence:"not_collected"},job);
 		} catch {
 		 await markRecordingGap(env,{taskId,instanceId,userId});
 		 await logEvent(env,{source:"web-extract",event:"web_extract.diagnostic_gap",level:"warn",message:"Lookup diagnostic manifest could not be retained",userId,instanceId,traceId:taskId}).catch(()=>undefined);

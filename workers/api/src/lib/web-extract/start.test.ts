@@ -52,6 +52,14 @@ describe("web.extract input (#1751)", () => {
 		expect(() => parseWebExtractInput({ ...INPUT, instruction: "é".repeat(2100) })).toThrow(/over 4096/);
 	});
 
+	it("copy mode (#1780): formatRules and schema are optional and ignored; an unknown mode is a 400", () => {
+		expect(parseWebExtractInput({ mode: "copy", instruction: " Find the page " })).toEqual({ mode: "copy", instruction: "Find the page", formatRules: "", schema: {} });
+		expect(parseWebExtractInput({ mode: "copy", instruction: "x", formatRules: 5, schema: "nonsense" })).toMatchObject({ mode: "copy" });
+		expect(() => parseWebExtractInput({ mode: "copy", instruction: " " })).toThrow(/instruction is required/);
+		for (const mode of ["scrape", "", null, 1]) expect(() => parseWebExtractInput({ ...INPUT, mode }), String(mode)).toThrow(/input\.mode/);
+		expect(parseWebExtractInput({ ...INPUT, mode: undefined })).not.toHaveProperty("mode");
+	});
+
 	it("refuses missing or unusable input", () => {
 		for (const bad of [undefined, null, "x", {}, { ...INPUT, instruction: " " }, { ...INPUT, schema: undefined }, { ...INPUT, schema: { type: "array" } }, { ...INPUT, schema: { type: "object", $ref: "#" } }, { ...INPUT, formatRules: 5 }]) {
 			expect(() => parseWebExtractInput(bad), JSON.stringify(bad)).toThrow(HttpError);
@@ -85,6 +93,12 @@ describe("starting a web.extract run (#1751)", () => {
 		expect(created).toEqual([]);
 		expect(await d1.DB.prepare("SELECT COUNT(*) AS n FROM web_extract_runs").first()).toEqual({ n: 0 });
 		expect(await d1.DB.prepare("SELECT COUNT(*) AS n FROM agent_loop_runs").first()).toEqual({ n: 0 });
+	});
+
+	it("starts a copy-mode run with no formatRules or schema: the workflow gets mode copy", async () => {
+		await startWebExtract(env, "i", "u", { mode: "copy", instruction: "Find the page" });
+		expect(created).toHaveLength(1);
+		expect((created[0] as { params: { job: unknown } }).params.job).toEqual({ mode: "copy", instruction: "Find the page", formatRules: "", schema: {} });
 	});
 
 	it("starts one run: no approval is ever requested, the workflow gets the validated job, the answer is polled by id", async () => {

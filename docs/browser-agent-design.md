@@ -307,6 +307,15 @@ and `schema`. The system prompt contains no caller text.
 instance. A schema-invalid answer is sent back twice, then the run fails (`schema_mismatch`); there is no free-text
 fallback. `sources` is cut to pages the run actually opened, and at least one is required.
 
+**Copy mode (#1780).** `input.mode: "copy"` (absent = the default above; any other value is a 400) is for content the model
+must never write, such as song lyrics. `formatRules` and `schema` are optional and ignored. The model finds the page,
+confirms it is the right one and calls `finish(done)` with `refs` (1 to 20 `[ref=eN]` of the CURRENT page) and `sources`;
+it has no `result` to write. The worker builds `result: { text, url, title }` from the current page's snapshot: each
+ref's subtree text in document order, roles/refs/markup stripped, joined with line breaks, blank ends dropped. `sources`
+is `[url]`. An unknown or stale ref (`bad_ref`) or empty text (`no_text`) goes back to the model as an answer retry; an
+oversize result fails as `result_too_large`. Limit: the text is only what the accessibility snapshot carries (the runner
+clips a snapshot at 60,000 characters).
+
 **Provider content refusals (#1767).** A recognized provider content-filter refusal ends the lookup as
 `failed` with `error: "provider_content_filter"` and a fixed safe reason. It is resolved inside the decision step,
 so Workflow retries cannot repeat the refused inference. No provider switch or prompt repair is attempted.
