@@ -242,6 +242,16 @@ describe("the consent round trip", () => {
 		expect((await refresh(((await renewed.json()) as Tokens).refresh_token)).status).toBe(400);
 	});
 
+	it("connecting again (another account or device) leaves the earlier connection working (#1781)", async () => {
+		const h = harness();
+		const first = await connectApp(h);
+		const second = await connectApp(h);
+		expect(second.res.status).toBe(200);
+		const refresh = (token: string) => call(h, "/token", form({ grant_type: "refresh_token", refresh_token: token }, { Authorization: basic() }));
+		expect((await refresh(first.tokens?.refresh_token as string)).status).toBe(200);
+		expect((await refresh(second.tokens?.refresh_token as string)).status).toBe(200);
+	});
+
 	it("several Web Lookup agents: a picker", async () => {
 		api.instances = [{ id: "web", name: "Web Lookup" }, { id: "web2", name: "Web Lookup 2" }];
 		const s = await consentAndSignIn(harness());

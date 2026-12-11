@@ -250,6 +250,9 @@ export async function pickInstance(request: Request, env: LoginEnv, issuer: stri
 		scope: [APP_GRANT_SCOPE],
 		metadata: { via: "pags-app-grant" },
 		props,
+		// Every FAS app shares one client: the library default would revoke the owner's other app grants on each connect (#1781).
+		// App grants are revoked through their own lifecycle (console, RFC 7009 from FAS).
+		revokeExistingGrants: false,
 	});
 	return new Response(null, { status: 302, headers: { Location: redirectWithIssuer(redirectTo, issuer) } });
 }
